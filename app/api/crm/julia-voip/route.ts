@@ -1,0 +1,157 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma, requireJulia, handleApi, LIVE_STATUSES } from "@/lib/julia/campaign";
+import { voipGate, fail } from "@/lib/julia/voip/server";
+import { pilotPhone } from "@/lib/julia/voip/voip-pilot";
+import { parseRows, RESULTS, MAX_ATTEMPTS, workHours, validSchedule } from "@/lib/julia/voip/policy";
+import type { Prisma } from "@prisma/client";
+import {crmBlocked,handoff} from "@/lib/julia/voip/commercial";
+export const runtime="nodejs";
+export const dynamic="force-dynamic";
+const ok=(data:object={})=>NextResponse.json({success:true,...data},{headers:{"Cache-Control":"no-store"}});
+const str=(v:unknown,n=180)=>typeof v==="string"?v.trim().slice(0,n):"";
+const REVIEW="VOIP_REVIEW";
+const RECENT=30*86400_000;
+const ACTIVE="RESERVED";
+
+export async function GET(req:NextRequest){return handleApi(req,async()=>{
+ const a=await requireJulia(req); const gate=voipGate();
+ const owner=`${a.companyId}:${a.userId}`;
+ if(req.nextUrl.searchParams.get("view")==="config")return ok({enabled:gate.enabled,ready:gate.ready,progressive:gate.progressive,config:gate.ready?gate.config:null,ramal:gate.ready?gate.ramal:"",owner});
+ if(!gate.enabled){
+  const [exists]=await prisma.$queryRaw<Array<{present:boolean}>>`SELECT to_regclass('public.pmg_voip_calls') IS NOT NULL AS present`;
+  if(!exists?.present)fail(403,"VoIP desativado.");
+ }
+ const scope={company_id:a.companyId,user_id:a.userId};
+ const pending=await prisma.pmgVoipCall.findFirst({where:{...scope,state:ACTIVE},select:{id:true,campaignId:true,phone:true}});
+ if(req.nextUrl.searchParams.get("view")==="pending")return ok({pending});
+ if(req.nextUrl.searchParams.get("view")==="due"){
+  const due=await prisma.pmgVoipContact.findMany({where:{campaign:{...scope,archived:false},status:"PENDING",nextCallAt:{lte:new Date()}},orderBy:{nextCallAt:"asc"},take:50,select:{id:true,name:true,phone:true,nextCallAt:true,campaignId:true,campaign:{select:{name:true}}}});
+  return ok({due,enabled:gate.enabled});
+ }
+ const campaignId=req.nextUrl.searchParams.get("campaignId");
+ const [campaigns,sourceCampaigns,due]=await Promise.all([
+  prisma.pmgVoipCampaign.findMany({where:scope,orderBy:{createdAt:"desc"},take:100,include:{_count:{select:{contacts:true,calls:true}}}}),
+  prisma.juliaCampaign.findMany({where:scope,orderBy:{createdAt:"desc"},take:100,select:{id:true,name:true}}),
+  prisma.pmgVoipContact.findMany({where:{campaign:{...scope,archived:false},status:"PENDING",nextCallAt:{lte:new Date()}},orderBy:{nextCallAt:"asc"},take:50,select:{id:true,name:true,phone:true,nextCallAt:true,campaignId:true,campaign:{select:{name:true}}}})
+ ]);
+ const detail=campaignId?await prisma.pmgVoipCampaign.findFirst({where:{...scope,id:campaignId},include:{contacts:{orderBy:{position:"asc"}},calls:{orderBy:{createdAt:"desc"},take:1200}}}):null;
+ if(campaignId&&!detail)fail(404,"Campanha não encontrada.");
+ return ok({campaigns,sourceCampaigns,detail,pending,due,progressive:gate.progressive,ready:gate.ready,testPhone:gate.progressive?null:gate.testPhone});
+});}
+
+export async function POST(req:NextRequest){return handleApi(req,async()=>{
+ const a=await requireJulia(req,true); const gate=voipGate();
+ const b=await req.json(); const action=str(b.action,40); const campaignId=str(b.campaignId,100);
+ // Permitir encerrar/revisar tentativa persistida mesmo após desligamento da feature.
+ if(!gate.enabled&&!['finish','release-undialed'].includes(action))fail(403,"VoIP desativado.");
+ const scope={company_id:a.companyId,user_id:a.userId};
+ const data=await prisma.$transaction(async(tx)=>{
+  // MESMO lock PostgreSQL utilizado pelo Vapi/Júlia. Não chamar provedores dentro da transação.
+  await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(hashtext(${a.companyId})::bigint)`;
+  if(action==="create"){
+   const name=str(b.name); if(!name)fail(400,"Informe o nome da campanha.");
+   let rows=parseRows(str(b.text,100000));
+   if(b.sourceId){
+    const source=await tx.juliaCampaign.findFirst({where:{...scope,id:str(b.sourceId,100)},include:{contacts:{orderBy:{createdAt:"asc"},take:400}}});
+    if(!source)fail(404,"Lista da Júlia não encontrada.");
+    const seen=new Set<string>();
+    rows=source.contacts.flatMap((c,i)=>{const phone=pilotPhone(c.phone);if(!phone||seen.has(phone)||c.status==="DO_NOT_CALL")return [];seen.add(phone);return [{name:c.name,phone,position:i}];});
+   }
+   if(!rows.length)fail(400,"Nenhum telefone válido na lista.");
+   const campaign=await tx.pmgVoipCampaign.create({data:{...scope,name,contacts:{create:rows}}});
+   return {campaign};
+  }
+  const campaign=await tx.pmgVoipCampaign.findFirst({where:{...scope,id:campaignId}});
+  if(!campaign)fail(404,"Campanha não encontrada.");
+  if(action==="archive"||action==="restore"){
+   if(await tx.pmgVoipCall.count({where:{...scope,campaignId,state:ACTIVE}}))fail(409,"Encerre ou revise a tentativa antes de arquivar.");
+   await tx.pmgVoipCampaign.update({where:{id:campaignId},data:{archived:action==="archive"}});return {};
+  }
+  if(action==="reserve"){
+   if(campaign.archived||!gate.ready||b.authorized!==true||str(b.ramal,20)!==gate.ramal)fail(403,"Campanha, ramal ou autorização indisponível.");
+   if(!workHours())fail(403,"Discagem de segunda a sexta, das 9h às 18h (São Paulo).");
+   const requestId=str(b.requestId,80);
+   if(!/^[0-9a-f-]{36}$/i.test(requestId))fail(400,"Chave de idempotência obrigatória.");
+   if(await tx.pmgVoipCall.findUnique({where:{requestId}}))fail(409,"Reserva já recebida. Confira a tentativa pendente; não repita a discagem.");
+   if(await tx.pmgVoipCall.count({where:{state:ACTIVE,OR:[{company_id:a.companyId},{user_id:a.userId},{ramal:gate.ramal}]} }))fail(409,"Existe tentativa VoIP não encerrada. Revise antes de continuar.");
+   if(await tx.juliaContact.count({where:{status:{in:LIVE_STATUSES},campaign:{company_id:a.companyId}}}))fail(409,"Existe ligação IA em andamento. Aguarde a conclusão.");
+   // Falhas/incertezas persistem como reserva até verificação; jamais liberar por expiração.
+   const recent=new Date(Date.now()-RECENT);
+   const since=new Date(Date.now()-86400_000);
+   if(await tx.pmgVoipCall.count({where:{company_id:a.companyId,createdAt:{gte:since}}})>=gate.dailyLimit)fail(429,"Limite de ligações VoIP das últimas 24 horas atingido.");
+   const target=str(b.targetContactId,100);
+   // No modo piloto, uma única tentativa por acionamento, só no número permitido.
+   if(!gate.progressive&&!target)fail(403,"Piloto: selecione o contato individual de teste.");
+   const candidates=await tx.pmgVoipContact.findMany({where:{campaignId,status:"PENDING",attempts:{lt:MAX_ATTEMPTS},OR:[{nextCallAt:null},{nextCallAt:{lte:new Date()}}],...(target?{id:target}:{})},orderBy:{position:"asc"},take:400});
+   for(const c of candidates){
+    const phone=pilotPhone(c.phone);
+    if(!phone||(!gate.progressive&&phone!==gate.testPhone))continue;
+    const [voipBlock,iaBlock]=await Promise.all([
+     tx.pmgVoipCall.findFirst({where:{company_id:a.companyId,phone,result:"NO_CONTACT"},select:{id:true}}),
+     tx.juliaContact.findFirst({where:{phone,status:"DO_NOT_CALL",campaign:{company_id:a.companyId}},select:{id:true}})
+    ]);
+    if(voipBlock||iaBlock||await crmBlocked(tx,a.companyId,phone)){await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"BLOCKED",nextCallAt:null}});continue;}
+    // Evita repetição por outras campanhas. Retorno explícito no mesmo contato pode prosseguir.
+    const [otherVoip,otherIA]=await Promise.all([
+     tx.pmgVoipCall.findFirst({where:{company_id:a.companyId,phone,contactId:{not:c.id},createdAt:{gte:recent},state:{not:"RELEASED"}},select:{id:true}}),
+     tx.juliaContact.findFirst({where:{phone,campaign:{company_id:a.companyId},attempts:{gt:0},startedAt:{gte:recent}},select:{id:true}})
+    ]);
+    if(otherVoip||otherIA)continue;
+    const attempt=await tx.pmgVoipCall.create({data:{...scope,requestId,campaignId,contactId:c.id,phone,ramal:gate.ramal}});
+    await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"RESERVED",attempts:{increment:1}}});
+    return {row:{id:c.id,name:c.name,phone,callId:attempt.id}};
+   }
+   return {row:null};
+  }
+  if(action==="finish"||action==="release-undialed"||action==="reclassify"){
+   const call=await tx.pmgVoipCall.findFirst({where:{...scope,campaignId,id:str(b.callId,100)},include:{contact:true}});
+   if(!call)fail(404,"Tentativa não encontrada.");
+   if(action==="release-undialed"){
+    if(call.state==="RELEASED")return {};
+    if(call.state!==ACTIVE||b.undialed!==true)fail(409,"Reserva não pode ser devolvida sem confirmação de que não discou.");
+    await tx.pmgVoipCall.update({where:{id:call.id},data:{state:"RELEASED",finishedAt:new Date(),notes:"Reserva devolvida antes de discar"}});
+    await tx.pmgVoipContact.update({where:{id:call.contactId},data:{status:"PENDING",attempts:{decrement:1}}});return {};
+   }
+   const result=str(b.result,40);
+   if(!RESULTS.includes(result as typeof RESULTS[number]))fail(400,"Resultado inválido.");
+   if(action==="finish"&&call.state==="FINISHED"&&call.result===result)return {};
+   if(action==="finish"&&(call.state!==ACTIVE||b.ended!==true))fail(409,"Encerramento não confirmado.");
+   if(action==="reclassify"&&(result===REVIEW||call.state!=="FINISHED"||call.result!==REVIEW))fail(409,"Somente tentativas em revisão podem ser reclassificadas.");
+   if(action==="reclassify"){const latest=await tx.pmgVoipCall.findFirst({where:{contactId:call.contactId,state:{not:"RELEASED"}},orderBy:{createdAt:"desc"},select:{id:true}});if(latest?.id!==call.id)fail(409,"Classifique apenas a tentativa mais recente.");}
+   if((call.contact.status==="RESERVED"||call.contact.status==="BLOCKED")&&action==="reclassify")fail(409,"Contato com chamada ativa.");
+   const nextCallAt=result==="CALLBACK"?validSchedule(b.nextCallAt):null;
+   if(result==="CALLBACK"&&(!nextCallAt||call.contact.attempts>=MAX_ATTEMPTS))fail(400,"Retorno: de 15 minutos a 30 dias, em horário comercial, até 3 tentativas.");
+   const notes=str(b.notes,1500); const details=b.details&&typeof b.details==="object"?b.details:{};
+   const whatsapp=details.whatsapp?pilotPhone(str(details.whatsapp,40)):null;
+   if(details.whatsapp&&!whatsapp)fail(400,"WhatsApp inválido.");
+   const duration=Number(b.durationSeconds);const durationSeconds=typeof b.durationSeconds==="number"&&Number.isInteger(duration)&&duration>=0&&duration<=86400?duration:null;
+   const history:Prisma.InputJsonValue=action==="reclassify"?[...(Array.isArray(call.history)?call.history:[]),{result:call.result,notes:call.notes,at:new Date().toISOString(),userId:a.userId}]:[];
+   // Atividade e resultado na mesma transação. Nunca criar pedido ou mensagem.
+   const linked=await handoff(tx,a,{phone:call.phone,name:call.contact.name,result,notes,nextCallAt,whatsapp,callId:call.id});
+   await tx.pmgVoipCall.update({where:{id:call.id},data:{handoffState:linked.message||null,handoffActivityId:linked.activityId,state:"FINISHED",result,notes,responsibleName:str(details.responsibleName,140)||call.responsibleName,whatsapp:whatsapp||call.whatsapp,durationSeconds:action==="finish"?durationSeconds:call.durationSeconds,finishedAt:call.finishedAt||new Date(),history}});
+   // Encerrar lembrete de retorno anterior somente após encerramento confirmado.
+   if(action==="finish"){
+    const previous=await tx.pmgVoipCall.findMany({where:{contactId:call.contactId,id:{not:call.id},handoffActivityId:{not:null}},select:{handoffActivityId:true}});
+    const ids=previous.flatMap(x=>x.handoffActivityId?[x.handoffActivityId]:[]);
+    if(ids.length)await tx.salesCustomerActivity.updateMany({where:{id:{in:ids},company_id:a.companyId,seller_id:a.userId,scheduled_at:{not:null},status:{in:["pendente","atrasado"]}},data:{status:"concluido",completed_at:new Date(),completed_by:a.userId,notify:false}});
+   }
+   await tx.pmgVoipContact.update({where:{id:call.contactId},data:{status:result==="NO_CONTACT"?"BLOCKED":nextCallAt?"PENDING":"DONE",nextCallAt}});
+   return {handoff:{state:linked.state,message:linked.message}};
+  }
+  if(action==="schedule"){
+   if(campaign.archived)fail(409,"Restaure a campanha antes de reagendar.");
+   const c=await tx.pmgVoipContact.findFirst({where:{campaignId,id:str(b.contactId,100)}});
+   const at=validSchedule(b.nextCallAt);
+   if(!c||!at||c.attempts<1||c.attempts>=MAX_ATTEMPTS||c.status==="BLOCKED"||c.status==="RESERVED")fail(409,"Contato ou data não elegível para reagendamento.");
+   const last=await tx.pmgVoipCall.findFirst({where:{contactId:c.id,state:"FINISHED"},orderBy:{createdAt:"desc"}});
+   if(!last||["NO_CONTACT","INVALID_NUMBER"].includes(last.result||""))fail(409,"Contato não elegível para reagendamento.");
+   if(await tx.pmgVoipCall.count({where:{company_id:a.companyId,phone:c.phone,result:"NO_CONTACT"}})||await tx.juliaContact.count({where:{phone:c.phone,status:"DO_NOT_CALL",campaign:{company_id:a.companyId}}}))fail(403,"Contato bloqueado.");
+   if(await crmBlocked(tx,a.companyId,c.phone))fail(403,"Contato bloqueado no CRM.");
+   if(last.handoffActivityId)await tx.salesCustomerActivity.updateMany({where:{id:last.handoffActivityId,company_id:a.companyId,seller_id:a.userId},data:{scheduled_at:at,status:"pendente",notify:true}});
+   else {const linked=await handoff(tx,a,{phone:c.phone,name:c.name,result:"CALLBACK",notes:"Nova tentativa agendada",nextCallAt:at,whatsapp:null,callId:last.id});await tx.pmgVoipCall.update({where:{id:last.id},data:{handoffActivityId:linked.activityId,handoffState:linked.message||null}});}
+   await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"PENDING",nextCallAt:at}});return {};
+  }
+  fail(400,"Ação inválida.");
+ },{maxWait:5000,timeout:20000});
+ return ok(data);
+});}

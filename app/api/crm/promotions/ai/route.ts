@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { openai } from "@/lib/openai";
+import { getOpenAI } from "@/lib/openai";
 import { requireCompanyAccess } from "@/lib/server-company";
 
 export const runtime = "nodejs";
@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "Descreva melhor a intenção da promoção.",
+            "Descreva melhor a intenÃ§Ã£o da promoÃ§Ã£o.",
         },
         { status: 400 }
       );
@@ -34,14 +34,14 @@ export async function POST(request: NextRequest) {
     if (!process.env.OPENAI_API_KEY) {
       return NextResponse.json(
         {
-          error: "OPENAI_API_KEY não configurada.",
+          error: "OPENAI_API_KEY nÃ£o configurada.",
         },
         { status: 500 }
       );
     }
 
     const completion =
-      await openai.chat.completions.create({
+      await getOpenAI().chat.completions.create({
         model:
           process.env.OPENAI_PROMOTIONS_MODEL ||
           "gpt-4o-mini",
@@ -54,15 +54,15 @@ export async function POST(request: NextRequest) {
           {
             role: "system",
             content: [
-              "Você é um redator comercial B2B brasileiro.",
-              "Crie uma promoção para clientes de distribuidores e representantes.",
-              "Não informe preços, percentuais, prazos, estoque ou descontos que não tenham sido fornecidos.",
-              `Tom da comunicação: ${tone}.`,
-              "Retorne somente JSON válido com as chaves:",
+              "VocÃª Ã© um redator comercial B2B brasileiro.",
+              "Crie uma promoÃ§Ã£o para clientes de distribuidores e representantes.",
+              "NÃ£o informe preÃ§os, percentuais, prazos, estoque ou descontos que nÃ£o tenham sido fornecidos.",
+              `Tom da comunicaÃ§Ã£o: ${tone}.`,
+              "Retorne somente JSON vÃ¡lido com as chaves:",
               "title, description, push_title, push_message, portal_text, call_to_action, whatsapp_message.",
               "Limites: title 70 caracteres; push_title 45; push_message 110; call_to_action 30.",
               "O call_to_action deve convidar o cliente a falar com o vendedor.",
-              "A whatsapp_message deve soar natural e mencionar que o cliente viu a promoção no portal Zentra.",
+              "A whatsapp_message deve soar natural e mencionar que o cliente viu a promoÃ§Ã£o no portal Zentra.",
             ].join(" "),
           },
           {
@@ -101,7 +101,7 @@ export async function POST(request: NextRequest) {
         ).trim(),
         whatsapp_message: String(
           generated.whatsapp_message ||
-            "Olá! Vi esta promoção no portal Zentra e gostaria de mais informações."
+            "OlÃ¡! Vi esta promoÃ§Ã£o no portal Zentra e gostaria de mais informaÃ§Ãµes."
         ).trim(),
       },
     });
@@ -111,7 +111,7 @@ export async function POST(request: NextRequest) {
     const message =
       error instanceof Error
         ? error.message
-        : "Erro ao gerar conteúdo.";
+        : "Erro ao gerar conteÃºdo.";
 
     return NextResponse.json(
       { error: message },

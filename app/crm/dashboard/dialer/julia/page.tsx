@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import {VoipEntry} from "@/components/julia/VoipGlobal";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 
@@ -343,6 +344,7 @@ export default function JuliaPage() {
   }
   async function logout(){
     armed.current=false;
+    window.dispatchEvent(new Event("pmg:julia-lock"));
     await fetch(API+"/session",{method:"DELETE"});
     setUnlocked(false);setDetail(null);setCampaigns([]);setSelectedId("");setOverview(null);
   }
@@ -517,6 +519,7 @@ export default function JuliaPage() {
           <strong style={{color:"#166534"}}>● Painel protegido · Operação comercial</strong>
           <button style={S.neutral} onClick={()=>void logout()}>Bloquear painel</button>
         </div>
+        <VoipEntry/>
         <section id="julia-central" style={{...S.card,border:"2px solid #b7e4c7"}}>
           <div style={{...S.row,justifyContent:"space-between"}}>
             <div>

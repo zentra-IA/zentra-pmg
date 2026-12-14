@@ -14,7 +14,7 @@ const WHATSAPP_SERVER =
 const WHATSAPP_TIMEOUT_MS = 6_000;
 
 type Context = {
-  params: Promise<{ session: string }> | { session: string };
+  params: Promise<{ session: string }>;
 };
 
 function noStoreHeaders() {
@@ -47,9 +47,9 @@ function getErrorStatus(error: unknown): number {
       : String(error || "").toLowerCase();
 
   if (
-    message.includes("não autenticado") ||
+    message.includes("nÃ£o autenticado") ||
     message.includes("nao autenticado") ||
-    message.includes("não identificad") ||
+    message.includes("nÃ£o identificad") ||
     message.includes("nao identificad")
   ) {
     return 401;
@@ -82,9 +82,9 @@ export async function GET(req: NextRequest, context: Context) {
     );
 
     /*
-     * Mantém o isolamento multiempresa e multiusuário.
-     * A sessão final é sempre resolvida no servidor a partir da empresa
-     * e do usuário autenticados; nunca aceitamos fullSessionId vindo do cliente.
+     * MantÃ©m o isolamento multiempresa e multiusuÃ¡rio.
+     * A sessÃ£o final Ã© sempre resolvida no servidor a partir da empresa
+     * e do usuÃ¡rio autenticados; nunca aceitamos fullSessionId vindo do cliente.
      */
     const session = await resolveWhatsappSession(req, sessionId);
 
@@ -137,7 +137,7 @@ export async function GET(req: NextRequest, context: Context) {
           userId: session.userId,
           error: isTimeoutError(error)
             ? "Servidor do WhatsApp demorou para responder."
-            : "Servidor do WhatsApp indisponível.",
+            : "Servidor do WhatsApp indisponÃ­vel.",
         },
         {
           status: 502,
@@ -183,7 +183,7 @@ export async function GET(req: NextRequest, context: Context) {
 
         /*
          * Mantido por compatibilidade com o frontend atual.
-         * O valor é sempre gerado pelo servidor e nunca recebido do cliente.
+         * O valor Ã© sempre gerado pelo servidor e nunca recebido do cliente.
          */
         finalSessionId,
       },

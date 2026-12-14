@@ -2511,3 +2511,61 @@ model JuliaContact {
   @@index([campaignId, status])
   @@map("julia_contacts")
 }
+
+/// Telefonia humana Nvoip: campanhas e histórico independentes do Vapi e manual.
+model PmgVoipCampaign {
+  id         String   @id @default(cuid())
+  company_id String   @db.Uuid
+  user_id    String   @db.Uuid
+  name       String
+  archived   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  contacts   PmgVoipContact[]
+  calls      PmgVoipCall[]
+  @@index([company_id, user_id, createdAt])
+  @@map("pmg_voip_campaigns")
+}
+
+model PmgVoipContact {
+  id          String   @id @default(cuid())
+  campaignId  String
+  name        String
+  phone       String
+  position    Int
+  status      String   @default("PENDING")
+  attempts    Int      @default(0)
+  nextCallAt  DateTime?
+  campaign    PmgVoipCampaign @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  calls       PmgVoipCall[]
+  @@unique([campaignId, phone])
+  @@index([campaignId, status, position])
+  @@map("pmg_voip_contacts")
+}
+
+model PmgVoipCall {
+  id           String   @id @default(cuid())
+  requestId    String   @unique
+  company_id   String   @db.Uuid
+  user_id      String   @db.Uuid
+  campaignId   String
+  contactId    String
+  phone        String
+  ramal        String
+  state        String   @default("RESERVED")
+  result       String?
+  notes        String?
+  responsibleName String?
+  whatsapp     String?
+  durationSeconds Int?
+  history      Json?
+  handoffState String?
+  handoffActivityId String? @db.Uuid
+  createdAt    DateTime @default(now())
+  finishedAt   DateTime?
+  campaign     PmgVoipCampaign @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  contact      PmgVoipContact @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  @@index([company_id, user_id, createdAt])
+  @@index([company_id, phone, result])
+  @@index([campaignId, createdAt])
+  @@map("pmg_voip_calls")
+}

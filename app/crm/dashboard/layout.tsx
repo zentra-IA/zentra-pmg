@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import ZentraGlobalChat from "@/components/ZentraGlobalChat";
+import PmgVoipProvider from "@/components/julia/VoipGlobal";
 
 type IconName =
   | "kanban"
@@ -371,7 +372,7 @@ export default function CrmDashboardLayout({ children }: { children: ReactNode }
   }, [open]);
 
   return (
-    <div className={`pmg-shell ${collapsed ? "collapsed" : ""}`}>
+    <PmgVoipProvider><div className={`pmg-shell ${collapsed ? "collapsed" : ""}`}>
       <button
         type="button"
         className="pmg-mobile-menu"
@@ -1349,6 +1350,6 @@ export default function CrmDashboardLayout({ children }: { children: ReactNode }
           }
         }
       `}</style>
-    </div>
+    </div></PmgVoipProvider>
   );
 }
