@@ -51,6 +51,18 @@ export async function POST(
         FROM pg_advisory_xact_lock(hashtext(${access.companyId})::bigint)
       `;
 
+      // PMG VoIP: mesma trava da empresa. Banco antigo continua operando se o
+      // módulo estiver desativado e a migração ainda não foi aplicada.
+      const [voipTable] = await tx.$queryRaw<Array<{present:boolean}>>`
+        SELECT to_regclass('public.pmg_voip_calls') IS NOT NULL AS present
+      `;
+      if (!voipTable?.present && process.env.PMG_VOIP_ENABLED === "true") {
+        throw new JuliaAccessError(503, "Migração VoIP pendente.");
+      }
+      if (voipTable?.present && await tx.pmgVoipCall.count({where:{company_id:access.companyId,state:"RESERVED"}})) {
+        throw new JuliaAccessError(409, "Há uma ligação VoIP em andamento ou aguardando revisão.");
+      }
+
       const campaign = await tx.juliaCampaign.findFirst({
         where: {
           id,
@@ -214,7 +226,10 @@ if (production && !testCampaign && !commercialPilot) {
           select: { id: true },
         });
 
-        if (optout) {
+        const voipOptOut = voipTable?.present && await tx.pmgVoipCall.findFirst({
+          where:{company_id:access.companyId,phone:c.phone,result:"NO_CONTACT"},select:{id:true}
+        });
+        if (optout || voipOptOut) {
           await tx.juliaContact.update({
             where: { id: c.id },
             data: {
@@ -241,7 +256,10 @@ if (production && !testCampaign && !commercialPilot) {
 
         // Exceção exclusiva para o celular autorizado.
         // Para clientes comerciais, o bloqueio permanece obrigatório.
-        if (!authorizedTestMobile && recent) {
+        const voipRecent = voipTable?.present && await tx.pmgVoipCall.findFirst({
+          where:{company_id:access.companyId,phone:c.phone,state:{not:"RELEASED"},createdAt:{gte:new Date(Date.now()-30*86400_000)}},select:{id:true}
+        });
+        if (!authorizedTestMobile && (recent || voipRecent)) {
           await tx.juliaContact.update({
             where: { id: c.id },
             data: {

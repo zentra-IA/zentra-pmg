@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { pilotPhone,pilotConfig,pilotRamal,pilotTarget } from "../lib/julia/voip/voip-pilot";
+import {classifyVoipEnd,explicitVoicemailSignal} from "../lib/julia/voip/voip-end";
+import {parseRows,validSchedule,workHours} from "../lib/julia/voip/policy";
+let n=0;function test(name:string,f:()=>void){f();n++;console.log("OK",name);}
+const sip={accepted:false,cause:"",cancel:null} as const;
+test("DDD 55 nao removido",()=>assert.equal(pilotPhone("55 3333-4444"),"5533334444"));
+test("E164 normalizado",()=>assert.equal(pilotPhone("+55 (11) 3333-4444"),"1133334444"));
+test("celular com DDD",()=>assert.equal(pilotPhone("+55 (14) 99999-0000"),"14999990000"));
+test("numero invalido rejeitado",()=>{assert.equal(pilotPhone("000000"),null);assert.equal(pilotPhone("11abc33334444"),null);assert.equal(pilotPhone("+1 222 333 4444"),null);});
+test("SIP nacional sem +55",()=>assert.equal(pilotTarget("+551133334444","app.nvoip.com.br","national"),"sip:1133334444@app.nvoip.com.br"));
+test("config apenas WSS Nvoip",()=>{assert.ok(pilotConfig("wss://app.nvoip.com.br:7443/","app.nvoip.com.br","national"));assert.equal(pilotConfig("ws://app.nvoip.com.br","app.nvoip.com.br","national"),null);assert.equal(pilotConfig("wss://nvoip.com.br.evil.test","app.nvoip.com.br","national"),null);assert.equal(pilotConfig("wss://user:pass@app.nvoip.com.br","app.nvoip.com.br","national"),null);});
+test("ramal tem formato numerico",()=>{assert.ok(pilotRamal("12345"));assert.equal(pilotRamal("123;foo"),false);});
+test("deduplicacao lista",()=>assert.deepEqual(parseRows("Empresa;1133334444\nDuplicado;+551133334444\nInvalido;000\nOutra;14999990000").map(x=>x.phone),["1133334444","14999990000"]));
+test("maximo 400 linhas",()=>assert.ok(parseRows(Array.from({length:500},(_,i)=>`A;113333${String(i).padStart(4,"0")}`).join("\n")).length===400));
+test("ocupado",()=>assert.deepEqual(classifyVoipEnd({...sip,code:486}),{result:"BUSY",pause:false}));
+test("nao atendeu",()=>assert.deepEqual(classifyVoipEnd({...sip,code:408}),{result:"NO_ANSWER",pause:false}));
+test("invalido",()=>assert.deepEqual(classifyVoipEnd({...sip,code:404}),{result:"INVALID_NUMBER",pause:false}));
+test("SIP aceito nao confirma pessoa",()=>assert.equal(classifyVoipEnd({...sip,accepted:true}).result,"wrap"));
+test("caixa postal apenas indicacao explicita",()=>{assert.ok(explicitVoicemailSignal("voicemail detected"));assert.equal(explicitVoicemailSignal("maybe voicemail"),false);assert.equal(classifyVoipEnd({...sip,cancel:"voicemail"}).result,"VOICEMAIL");});
+test("rede perdida pausa mesmo apos aceite",()=>assert.deepEqual(classifyVoipEnd({...sip,accepted:true,cause:"Connection Error"}),{result:"VOIP_REVIEW",pause:true}));
+test("falha desconhecida nao libera fila",()=>assert.equal(classifyVoipEnd({...sip,cause:"unknown"}).pause,true));
+test("horario comercial SP",()=>{assert.equal(workHours(new Date("2026-12-14T12:00:00Z")),true);assert.equal(workHours(new Date("2026-12-13T14:00:00Z")),false);assert.equal(workHours(new Date("2026-12-14T21:00:00Z")),false);});
+test("retorno futuro e util",()=>{const now=Date.parse("2026-12-14T12:00:00Z");assert.ok(validSchedule("2026-12-14T13:00:00Z",now));assert.equal(validSchedule("2026-12-14T12:05:00Z",now),null);assert.equal(validSchedule("2026-12-19T13:00:00Z",now),null);});
+console.log(`${n} testes unitarios OK`);

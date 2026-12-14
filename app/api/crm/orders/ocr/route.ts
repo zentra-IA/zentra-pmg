@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import sharp, { type Sharp } from "sharp";
 
-import { openai } from "@/lib/openai";
+import { getOpenAI } from "@/lib/openai";
 import {
   summarizeCatalogValidation,
   validateOrderItemsWithCatalog,
@@ -30,7 +30,7 @@ function safeJsonParse(text: string) {
     const match = text.match(/\{[\s\S]*\}/);
 
     if (!match) {
-      throw new Error("A IA não retornou JSON válido.");
+      throw new Error("A IA nÃ£o retornou JSON vÃ¡lido.");
     }
 
     return JSON.parse(match[0]);
@@ -90,14 +90,14 @@ function rowMath(row: LiteralRow) {
       valid: false,
       expected_total: null,
       difference: null,
-      reason: "Campo numérico ilegível.",
+      reason: "Campo numÃ©rico ilegÃ­vel.",
     };
   }
 
   /*
    * Regra documental dos espelhos PMG:
-   * Valor Total = Quantidade × Valor unitário.
-   * A coluna Desconto é informativa e não é subtraída novamente.
+   * Valor Total = Quantidade Ã— Valor unitÃ¡rio.
+   * A coluna Desconto Ã© informativa e nÃ£o Ã© subtraÃ­da novamente.
    */
   const expectedTotal = roundMoney(
     row.quantity * row.unit_price
@@ -113,7 +113,7 @@ function rowMath(row: LiteralRow) {
     difference,
     reason: valid
       ? null
-      : `${row.quantity} × ${row.unit_price.toFixed(
+      : `${row.quantity} Ã— ${row.unit_price.toFixed(
           2
         )} = ${expectedTotal.toFixed(
           2
@@ -174,12 +174,12 @@ async function prepareImages(original: Buffer) {
   const height = metadata.height || 0;
 
   if (!width || !height) {
-    throw new Error("Não foi possível identificar as dimensões da imagem.");
+    throw new Error("NÃ£o foi possÃ­vel identificar as dimensÃµes da imagem.");
   }
 
   /*
-   * Os prints vêm do mesmo sistema, mas com resoluções e recortes diferentes.
-   * Por isso usamos proporções, não pixels fixos.
+   * Os prints vÃªm do mesmo sistema, mas com resoluÃ§Ãµes e recortes diferentes.
+   * Por isso usamos proporÃ§Ãµes, nÃ£o pixels fixos.
    */
   const scale =
     width < 700 || height < 500
@@ -276,36 +276,36 @@ async function readFixedLayout(params: {
   numeric: Buffer;
 }) {
   const prompt = `
-Você é um TRANSCRITOR DE TABELAS do sistema PMG Atacadista.
+VocÃª Ã© um TRANSCRITOR DE TABELAS do sistema PMG Atacadista.
 
-As três imagens pertencem ao MESMO espelho:
+As trÃªs imagens pertencem ao MESMO espelho:
 1. imagem completa ampliada;
 2. recorte ampliado da tabela;
-3. recorte ampliado das colunas numéricas.
+3. recorte ampliado das colunas numÃ©ricas.
 
-O layout é sempre:
+O layout Ã© sempre:
 Item | Produto | Quantidade | Valor (R$) | Desconto (R$) | Valor Total (R$)
 
 OBJETIVO:
-Copiar literalmente o documento. Não interpretar unidade, não converter
-quantidade, não consultar catálogo e não trocar produto.
+Copiar literalmente o documento. NÃ£o interpretar unidade, nÃ£o converter
+quantidade, nÃ£o consultar catÃ¡logo e nÃ£o trocar produto.
 
 REGRAS ABSOLUTAS:
 - Leia uma linha horizontal por vez, de cima para baixo.
-- Código, produto, quantidade, valor, desconto e total devem vir da MESMA linha.
+- CÃ³digo, produto, quantidade, valor, desconto e total devem vir da MESMA linha.
 - Use row_index 1, 2, 3... conforme a ordem visual.
 - Preserve exatamente a quantidade impressa.
 - "20,000" em Quantidade vira 20.
 - "47,300" em Quantidade vira 47.3.
 - "1.010,88" em valor vira 1010.88.
-- Valor Total deve ser conferido visualmente no recorte numérico.
-- A coluna Desconto é apenas transcrita.
-- Não use o desconto para alterar valor unitário ou total.
-- Se um campo estiver realmente ilegível, use null. Nunca invente.
-- Não copie números da linha anterior ou posterior.
-- Não corrija o nome com base no código.
-- Não adicione unidade à quantidade.
-- Retorne SOMENTE JSON válido, sem markdown.
+- Valor Total deve ser conferido visualmente no recorte numÃ©rico.
+- A coluna Desconto Ã© apenas transcrita.
+- NÃ£o use o desconto para alterar valor unitÃ¡rio ou total.
+- Se um campo estiver realmente ilegÃ­vel, use null. Nunca invente.
+- NÃ£o copie nÃºmeros da linha anterior ou posterior.
+- NÃ£o corrija o nome com base no cÃ³digo.
+- NÃ£o adicione unidade Ã  quantidade.
+- Retorne SOMENTE JSON vÃ¡lido, sem markdown.
 
 Formato:
 {
@@ -338,7 +338,7 @@ Formato:
 }
 `;
 
-  const result = await openai.chat.completions.create({
+  const result = await getOpenAI().chat.completions.create({
     model: process.env.OPENAI_OCR_MODEL || "gpt-4o",
     temperature: 0,
     messages: [
@@ -395,22 +395,22 @@ async function repairInvalidRows(params: {
   }
 
   const prompt = `
-Você é um REVISOR NUMÉRICO de uma tabela PMG.
+VocÃª Ã© um REVISOR NUMÃ‰RICO de uma tabela PMG.
 
-As imagens mostram a tabela completa e as colunas numéricas ampliadas.
+As imagens mostram a tabela completa e as colunas numÃ©ricas ampliadas.
 
-A extração abaixo possui linhas cuja conta não fechou:
+A extraÃ§Ã£o abaixo possui linhas cuja conta nÃ£o fechou:
 ${JSON.stringify(invalidRows)}
 
 Para cada row_index listado:
 - releia a mesma linha horizontal;
-- preserve código e nome da extração;
+- preserve cÃ³digo e nome da extraÃ§Ã£o;
 - corrija APENAS quantity, unit_price, discount e total;
-- não use números de outra linha;
-- para validar visualmente, Quantity × Unit Price deve ser aproximadamente Total;
-- a coluna Desconto é informativa;
-- se não for possível ler, mantenha null;
-- retorne SOMENTE JSON válido.
+- nÃ£o use nÃºmeros de outra linha;
+- para validar visualmente, Quantity Ã— Unit Price deve ser aproximadamente Total;
+- a coluna Desconto Ã© informativa;
+- se nÃ£o for possÃ­vel ler, mantenha null;
+- retorne SOMENTE JSON vÃ¡lido.
 
 Formato:
 {
@@ -426,7 +426,7 @@ Formato:
 }
 `;
 
-  const result = await openai.chat.completions.create({
+  const result = await getOpenAI().chat.completions.create({
     model:
       process.env.OPENAI_OCR_REPAIR_MODEL ||
       process.env.OPENAI_OCR_MODEL ||
@@ -486,7 +486,7 @@ Formato:
     if (!repair) return row;
 
     /*
-     * Só aceitamos a correção se a nova linha melhorar a validação.
+     * SÃ³ aceitamos a correÃ§Ã£o se a nova linha melhorar a validaÃ§Ã£o.
      */
     const oldValid = rowMath(row).valid;
     const newValid = rowMath(repair).valid;
@@ -558,8 +558,8 @@ async function decorateWithCatalog(
       ...catalogItem,
 
       /*
-       * Catálogo separado do documento.
-       * Nunca substitui o texto ou os números transcritos.
+       * CatÃ¡logo separado do documento.
+       * Nunca substitui o texto ou os nÃºmeros transcritos.
        */
       catalog_name: getCatalogName(catalogItem),
       catalog_code:
@@ -638,7 +638,7 @@ async function callOpenAiPdf(params: {
   const apiKey = process.env.OPENAI_API_KEY;
 
   if (!apiKey) {
-    throw new Error("OPENAI_API_KEY não configurada no .env.");
+    throw new Error("OPENAI_API_KEY nÃ£o configurada no .env.");
   }
 
   const model =
@@ -689,7 +689,7 @@ async function callOpenAiPdf(params: {
   const text = extractResponsesText(payload);
 
   if (!text) {
-    throw new Error("A IA não retornou conteúdo ao ler o PDF PMG.");
+    throw new Error("A IA nÃ£o retornou conteÃºdo ao ler o PDF PMG.");
   }
 
   return safeJsonParse(text);
@@ -697,55 +697,55 @@ async function callOpenAiPdf(params: {
 
 async function readPmgPdf(pdf: Buffer, filename: string) {
   const prompt = `
-Você é um TRANSCRITOR DOCUMENTAL especializado no PDF de Venda/Entrega da PMG Comércio de Frios e Laticínios.
+VocÃª Ã© um TRANSCRITOR DOCUMENTAL especializado no PDF de Venda/Entrega da PMG ComÃ©rcio de Frios e LaticÃ­nios.
 
 IMPORTANTE:
-Este PDF é um formato DIFERENTE do espelho de pedido em imagem, mas a saída precisa ser EXATAMENTE compatível com o sistema que já processa o espelho.
+Este PDF Ã© um formato DIFERENTE do espelho de pedido em imagem, mas a saÃ­da precisa ser EXATAMENTE compatÃ­vel com o sistema que jÃ¡ processa o espelho.
 
 OBJETIVO:
 Extrair literalmente os dados impressos no PDF e devolver o MESMO contrato JSON utilizado pelo leitor atual.
 
 REGRAS ABSOLUTAS:
-- Não invente dados.
-- Não corrija nomes de produtos por conhecimento externo.
-- Não consulte catálogo.
-- Preserve o código do produto exatamente como aparece.
-- O catálogo PMG será validado DEPOIS por outra etapa do sistema.
-- Use "Venda - Nº" como order_number.
+- NÃ£o invente dados.
+- NÃ£o corrija nomes de produtos por conhecimento externo.
+- NÃ£o consulte catÃ¡logo.
+- Preserve o cÃ³digo do produto exatamente como aparece.
+- O catÃ¡logo PMG serÃ¡ validado DEPOIS por outra etapa do sistema.
+- Use "Venda - NÂº" como order_number.
 - Em "Cliente: 10393 - GRAN LUCCA PIZZARIA", customer_id = "10393" e customer_name = "GRAN LUCCA PIZZARIA".
 - Em "Vendedor: CLAYTON LIMA-5086", seller_name = "CLAYTON LIMA" e seller_code = "5086".
-- document deve receber o CPF/CNPJ impresso no documento, mesmo quando o rótulo do relatório vier como "CPF".
+- document deve receber o CPF/CNPJ impresso no documento, mesmo quando o rÃ³tulo do relatÃ³rio vier como "CPF".
 - payment_terms deve receber o texto de "Forma de Pagto.".
-- delivery_date deve vir de "Data de entrega" e ser retornada no formato YYYY-MM-DD quando legível.
-- address deve receber o endereço de entrega completo impresso no topo do documento.
-- discount_total deve usar o Desconto R$ do resumo. Se não existir, use 0.
-- tax_total: se não houver imposto explicitamente impresso, use 0.
+- delivery_date deve vir de "Data de entrega" e ser retornada no formato YYYY-MM-DD quando legÃ­vel.
+- address deve receber o endereÃ§o de entrega completo impresso no topo do documento.
+- discount_total deve usar o Desconto R$ do resumo. Se nÃ£o existir, use 0.
+- tax_total: se nÃ£o houver imposto explicitamente impresso, use 0.
 - total deve usar "Valor Total R$".
 - raw_text deve resumir fielmente o texto documental relevante, sem inventar.
 - ai_summary deve ser curto e factual.
 
 TABELA DE PRODUTOS:
 O PDF costuma ter:
-Item | Código | Produto | Unidade | Peso | Valor Unitário | Valor Total R$
+Item | CÃ³digo | Produto | Unidade | Peso | Valor UnitÃ¡rio | Valor Total R$
 
 Para cada item:
 - row_index = ordem visual da linha.
-- code = Código.
-- name = descrição literal do Produto.
-- discount = 0 quando não existir desconto por linha.
-- unit_price = Valor Unitário.
+- code = CÃ³digo.
+- name = descriÃ§Ã£o literal do Produto.
+- discount = 0 quando nÃ£o existir desconto por linha.
+- unit_price = Valor UnitÃ¡rio.
 - total = Valor Total da linha.
-- quantity deve ser a QUANTIDADE FATURADA que fecha matematicamente com o valor unitário e o total.
-- Quando a linha mostrar quantidade de peças E peso em KG, e o preço for por KG, use o PESO como quantity.
-  Exemplo: "5 Pç. 19,750 KG 41,18 813,31" -> quantity = 19.75.
-  A validação esperada é 19.75 × 41.18 ≈ 813.31.
-- Quando não houver peso faturável separado, use a quantidade impressa.
+- quantity deve ser a QUANTIDADE FATURADA que fecha matematicamente com o valor unitÃ¡rio e o total.
+- Quando a linha mostrar quantidade de peÃ§as E peso em KG, e o preÃ§o for por KG, use o PESO como quantity.
+  Exemplo: "5 PÃ§. 19,750 KG 41,18 813,31" -> quantity = 19.75.
+  A validaÃ§Ã£o esperada Ã© 19.75 Ã— 41.18 â‰ˆ 813.31.
+- Quando nÃ£o houver peso faturÃ¡vel separado, use a quantidade impressa.
   Exemplo: "4 LATA 30,03 120,12" -> quantity = 4.
 - "48,000 KG" vira 48.
 - "1.594,56" vira 1594.56.
-- Se uma linha não fechar, NÃO pegue números de outra linha. Deixe o campo duvidoso como null.
+- Se uma linha nÃ£o fechar, NÃƒO pegue nÃºmeros de outra linha. Deixe o campo duvidoso como null.
 
-RETORNE SOMENTE JSON VÁLIDO:
+RETORNE SOMENTE JSON VÃLIDO:
 {
   "order_number": string | null,
   "customer_id": string | null,
@@ -801,10 +801,10 @@ async function repairInvalidPdfRows(params: {
   }
 
   const prompt = `
-Você é um REVISOR NUMÉRICO do PDF de Venda/Entrega PMG.
+VocÃª Ã© um REVISOR NUMÃ‰RICO do PDF de Venda/Entrega PMG.
 
-O PDF original está anexado.
-As linhas abaixo foram extraídas, mas a conta quantity × unit_price ≈ total não fechou:
+O PDF original estÃ¡ anexado.
+As linhas abaixo foram extraÃ­das, mas a conta quantity Ã— unit_price â‰ˆ total nÃ£o fechou:
 
 ${JSON.stringify(invalidRows)}
 
@@ -813,10 +813,10 @@ REGRAS:
 - Preserve row_index, code e name.
 - Corrija apenas quantity, unit_price, discount e total.
 - Em linhas vendidas por peso, use o peso em KG como quantity quando ele for a base do valor faturado.
-- Em linhas vendidas por unidade/pacote/lata/fardo sem peso faturável separado, use a quantidade impressa.
-- Nunca mova números de uma linha para outra.
-- Se não der para confirmar, mantenha null.
-- Retorne somente JSON válido.
+- Em linhas vendidas por unidade/pacote/lata/fardo sem peso faturÃ¡vel separado, use a quantidade impressa.
+- Nunca mova nÃºmeros de uma linha para outra.
+- Se nÃ£o der para confirmar, mantenha null.
+- Retorne somente JSON vÃ¡lido.
 
 Formato:
 {
@@ -943,8 +943,8 @@ async function processPmgPdf(params: {
 
     ai_summary:
       invalidRows > 0
-        ? `PDF PMG transcrito. ${invalidRows} linha(s) precisam de revisão numérica. A validação de catálogo foi aplicada no mesmo fluxo do espelho.`
-        : "PDF PMG transcrito. Todas as linhas fecharam matematicamente e passaram pelo mesmo fluxo de validação de catálogo do espelho.",
+        ? `PDF PMG transcrito. ${invalidRows} linha(s) precisam de revisÃ£o numÃ©rica. A validaÃ§Ã£o de catÃ¡logo foi aplicada no mesmo fluxo do espelho.`
+        : "PDF PMG transcrito. Todas as linhas fecharam matematicamente e passaram pelo mesmo fluxo de validaÃ§Ã£o de catÃ¡logo do espelho.",
   };
 
   return {
@@ -977,7 +977,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "OPENAI_API_KEY não configurada no .env.",
+            "OPENAI_API_KEY nÃ£o configurada no .env.",
         },
         { status: 500 }
       );
@@ -998,7 +998,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "Formato inválido. Envie PNG, JPG, JPEG, WEBP ou PDF.",
+            "Formato invÃ¡lido. Envie PNG, JPG, JPEG, WEBP ou PDF.",
         },
         { status: 400 }
       );
@@ -1008,7 +1008,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "O arquivo deve ter no máximo 12 MB.",
+            "O arquivo deve ter no mÃ¡ximo 12 MB.",
         },
         { status: 400 }
       );
@@ -1049,7 +1049,7 @@ export async function POST(req: NextRequest) {
     /*
      * IMPORTANTE:
      * A partir daqui permanece o fluxo ORIGINAL de imagem.
-     * PDF entra por um caminho paralelo e não altera o OCR que já funcionava.
+     * PDF entra por um caminho paralelo e nÃ£o altera o OCR que jÃ¡ funcionava.
      */
     const prepared =
       await prepareImages(original);
@@ -1128,8 +1128,8 @@ export async function POST(req: NextRequest) {
 
       ai_summary:
         invalidRows > 0
-          ? `Espelho transcrito literalmente. ${invalidRows} linha(s) ainda precisam de revisão numérica. Nenhuma conversão comercial foi aplicada.`
-          : "Espelho transcrito literalmente. Todas as linhas fecharam matematicamente. Nenhuma conversão comercial foi aplicada.",
+          ? `Espelho transcrito literalmente. ${invalidRows} linha(s) ainda precisam de revisÃ£o numÃ©rica. Nenhuma conversÃ£o comercial foi aplicada.`
+          : "Espelho transcrito literalmente. Todas as linhas fecharam matematicamente. Nenhuma conversÃ£o comercial foi aplicada.",
     };
 
     return NextResponse.json({
@@ -1153,7 +1153,7 @@ export async function POST(req: NextRequest) {
         : "Erro ao ler o pedido.";
 
     const status =
-      message.includes("não identificado") ||
+      message.includes("nÃ£o identificado") ||
       message.includes("sem acesso")
         ? 401
         : 500;
