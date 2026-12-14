@@ -4,8 +4,8 @@ import { usePathname } from "next/navigation";
 import {createContext,useContext,useEffect,useRef,useState,useCallback,type ReactNode} from "react";
 import VoipProgressive from "./VoipProgressive";
 type Gate={enabled:boolean;ready:boolean;progressive:boolean;owner:string;ramal:string;config:{wss:string;domain:string;format:string}|null};
-type Panel={gate:Gate;id:string;name:string;targetContactId?:string};
-const Ctx=createContext<{open:(id:string,name:string,target?:string)=>Promise<void>;busy:boolean;panelOpen:boolean;restore:()=>void}>({open:async()=>{},busy:false,panelOpen:false,restore:()=>{}});
+type Panel={gate:Gate;id:string;name:string;targetContactId?:string;segment?:string|null};
+const Ctx=createContext<{open:(id:string,name:string,target?:string,segment?:string|null)=>Promise<void>;busy:boolean;panelOpen:boolean;restore:()=>void}>({open:async()=>{},busy:false,panelOpen:false,restore:()=>{}});
 export const usePmgVoip=()=>useContext(Ctx);
 export async function voipFetch(path="",body?:object){
  const r=await fetch("/api/crm/julia-voip"+path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"}:{cache:"no-store"});
@@ -49,11 +49,11 @@ export default function PmgVoipProvider({children}:{children:ReactNode}){
  useEffect(()=>{const on=()=>setWatch(true),off=()=>{setWatch(false);setDue([]);};window.addEventListener("pmg:voip-access",on);window.addEventListener("pmg:julia-lock",off);return()=>{window.removeEventListener("pmg:voip-access",on);window.removeEventListener("pmg:julia-lock",off);};},[]);
  useEffect(()=>{if(!watch)return;let live=true,busy=false;const poll=async()=>{if(busy)return;busy=true;try{const d=await voipFetch("?view=due");if(live){setDue(d.enabled?d.due||[]:[]);if(!d.enabled)setWatch(false);}}catch{if(live){setWatch(false);setDue([]);}}finally{busy=false;}};void poll();const t=setInterval(poll,60000);return()=>{live=false;clearInterval(t);};},[watch]);
  const close=useCallback(()=>{generation.current++;lock.current=false;setBusy(false);setPanel(null);setMin(false);},[]);
- const open=useCallback(async(id:string,name:string,targetContactId?:string)=>{
+ const open=useCallback(async(id:string,name:string,targetContactId?:string,segment?:string|null)=>{
   if(lock.current)return;lock.current=true;setBusy(true);setError("");const token=++generation.current;
   try{const gate:Gate=await voipFetch("?view=config");if(!gate.ready||!gate.config)throw Error("Configure o ramal e habilite o piloto Nvoip.");
    if(!gate.progressive&&!targetContactId)throw Error("Piloto: selecione uma ligação individual.");
-   if(token===generation.current){setPanel({gate,id,name,targetContactId});setMin(false);}
+   if(token===generation.current){setPanel({gate,id,name,targetContactId,segment});setMin(false);}
   }catch(e){if(token===generation.current){setError(e instanceof Error?e.message:"Não foi possível abrir o painel.");lock.current=false;}}
   finally{if(token===generation.current)setBusy(false);}
  },[]);
@@ -64,7 +64,7 @@ export default function PmgVoipProvider({children}:{children:ReactNode}){
  {error&&<div role="alert" style={{position:"fixed",right:16,bottom:90,zIndex:1500,maxWidth:380,background:"white",padding:16,border:"1px solid #f59e0b",borderRadius:12}}>{error}<button className="ml-3 underline" onClick={()=>setError("")}>Fechar</button></div>}
  {panel&&panel.gate.config&&<aside aria-label="Discador flutuante PMG" style={{position:"fixed",right:16,bottom:90,zIndex:1500,width:min?"min(300px,calc(100vw - 32px))":"min(420px,calc(100vw - 32px))",maxHeight:"calc(100dvh - 120px)",overflowY:"auto",background:"white",color:"#172033",borderRadius:20,boxShadow:"0 15px 50px #0004",border:"1px solid #ddd"}}>
   <header className="sticky top-0 z-10 flex gap-2 items-center bg-indigo-800 text-white p-4"><strong className="flex-1">PMG · Nvoip humano</strong><button onClick={()=>setMin(x=>!x)} className="rounded border px-3 py-2">{min?"+":"−"}</button><button className="rounded border px-3 py-2" onClick={()=>{if(window.confirm("Desconectar o ramal? Se houver chamada, confirme o encerramento na Nvoip e revise a tentativa antes de continuar."))close();}}>Fechar</button></header>
-  <div className="p-3" style={{display:min?"none":undefined}}><VoipProgressive config={panel.gate.config} ramal={panel.gate.ramal} campaignId={panel.id} name={panel.name} minimized={min} targetContactId={panel.targetContactId}/></div>
+  <div className="p-3" style={{display:min?"none":undefined}}><VoipProgressive config={panel.gate.config} ramal={panel.gate.ramal} campaignId={panel.id} name={panel.name} minimized={min} targetContactId={panel.targetContactId} segment={panel.segment}/></div>
  </aside>}
  </Ctx.Provider>;
 }

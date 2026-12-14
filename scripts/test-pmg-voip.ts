@@ -1,3 +1,4 @@
+import {normalizeSegment,voipStage,VOIP_STAGES} from "../lib/julia/voip/kanban";
 import assert from "node:assert/strict";
 import { pilotPhone,pilotConfig,pilotRamal,pilotTarget } from "../lib/julia/voip/voip-pilot";
 import {classifyVoipEnd,explicitVoicemailSignal} from "../lib/julia/voip/voip-end";
@@ -22,4 +23,13 @@ test("rede perdida pausa mesmo apos aceite",()=>assert.deepEqual(classifyVoipEnd
 test("falha desconhecida nao libera fila",()=>assert.equal(classifyVoipEnd({...sip,cause:"unknown"}).pause,true));
 test("horario comercial SP",()=>{assert.equal(workHours(new Date("2026-12-14T12:00:00Z")),true);assert.equal(workHours(new Date("2026-12-13T14:00:00Z")),false);assert.equal(workHours(new Date("2026-12-14T21:00:00Z")),false);});
 test("retorno futuro e util",()=>{const now=Date.parse("2026-12-14T12:00:00Z");assert.ok(validSchedule("2026-12-14T13:00:00Z",now));assert.equal(validSchedule("2026-12-14T12:05:00Z",now),null);assert.equal(validSchedule("2026-12-19T13:00:00Z",now),null);});
+test("lista por virgula e ponto e virgula",()=>assert.deepEqual(parseRows("Padaria, (11) 3333-4444\nPizzaria;14 99999-0000").map(x=>x.name),["Padaria","Pizzaria"]));
+test("segmento manual opcional",()=>assert.deepEqual(parseRows("Padaria, 1133334444, PADARIA\nPizza;14999990000;pizzaria\nOutro;11999990001").map(c=>c.segment),["padaria","pizzaria",null]));
+test("normalizacao de segmento",()=>{assert.equal(normalizeSegment("  FOOD  SERVICE  "),"food service");assert.equal(normalizeSegment("   "),null);assert.equal(normalizeSegment(null),null);assert.equal(normalizeSegment("x".repeat(110))?.length,100);});
+test("kanban novo e ativo",()=>{assert.equal(voipStage("PENDING",null,null),"NEW");assert.equal(voipStage("RESERVED",null,"SALE"),"ACTIVE");});
+test("kanban retorno prevalece sobre resultado antigo",()=>assert.equal(voipStage("PENDING","2026-12-15T15:00:00Z","INTERESTED"),"CALLBACK"));
+test("kanban bloqueio prevalece",()=>{assert.equal(voipStage("BLOCKED",null,"SALE"),"BLOCKED");assert.equal(voipStage("DONE",null,"NO_CONTACT"),"BLOCKED");});
+test("kanban resultados comerciais",()=>{for(const [result,stage] of [["ANSWERED","ANSWERED"],["INTERESTED","INTERESTED"],["WHATSAPP_REQUEST","WHATSAPP"],["SALE","SALE"],["NO_INTEREST","NO_INTEREST"],["CALLBACK","CALLBACK"]])assert.equal(voipStage("DONE",null,result),stage);});
+test("kanban falhas e revisao",()=>{for(const r of ["NO_ANSWER","BUSY","VOICEMAIL"])assert.equal(voipStage("DONE",null,r),"NO_ANSWER");for(const r of ["INVALID_NUMBER","WRONG_PERSON","BUSINESS_CLOSED"])assert.equal(voipStage("DONE",null,r),"INVALID");assert.equal(voipStage("DONE",null,"VOIP_REVIEW"),"REVIEW");assert.equal(voipStage("DONE",null,null),"REVIEW");});
+test("kanban todas as etapas sao distintas",()=>assert.equal(new Set(VOIP_STAGES.map(s=>s.id)).size,12));
 console.log(`${n} testes unitarios OK`);
