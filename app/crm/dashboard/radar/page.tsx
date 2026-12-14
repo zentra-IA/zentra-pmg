@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import VoipSourceButton, {checkVoipImport} from "@/components/julia/VoipSourceButton";
 
 type Prospect = {
   id: string;
@@ -312,6 +314,7 @@ function SortButton({
 }
 
 export default function RadarPage() {
+  const voipRouter=useRouter();
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
   const [name, setName] = useState("");
@@ -578,7 +581,7 @@ export default function RadarPage() {
   }
 
 
-  async function sendSelectedToDialer() {
+  async function sendSelectedToDialer(voip=false) {
     if (!selected.length || creatingDialer) return;
 
     const defaultName = `Radar - ${new Date().toLocaleDateString("pt-BR")}`;
@@ -590,6 +593,7 @@ export default function RadarPage() {
     setMessage("");
 
     try {
+      if(voip)await checkVoipImport();
       // Reutiliza o reveal-v2 existente para manter exatamente
       // a mesma regra de cota, empresa, usuário e snapshot do Radar.
       const revealResponse = await fetch("/api/radar/reveal-v2", {
@@ -613,13 +617,13 @@ export default function RadarPage() {
         throw new Error("Nenhum dos contatos selecionados possui telefone disponível.");
       }
 
-      const response = await fetch("/api/crm/dialer/campaigns", {
+      const response = await fetch(voip?"/api/crm/julia-voip":"/api/crm/dialer/campaigns", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
         body: JSON.stringify({
           name: campaignName.trim(),
-          prospectIds: available.map((item: Prospect) => item.id),
+          ...(voip?{action:"create",sourceKind:"RADAR",sourceIds:available.map((item: Prospect)=>item.id)}:{prospectIds: available.map((item: Prospect) => item.id)}),
         }),
       });
 
@@ -629,7 +633,7 @@ export default function RadarPage() {
         throw new Error(data.error || "Erro ao criar a campanha de ligações.");
       }
 
-      window.location.href = `/crm/dashboard/dialer/${data.campaign.id}`;
+      if(voip){if(data.imported<available.length)window.alert(`${data.imported} contatos importados; demais inválidos, duplicados ou indisponíveis.`);voipRouter.push(`/crm/dashboard/dialer/julia/voip?campaignId=${encodeURIComponent(data.campaign.id)}`);}else window.location.href = `/crm/dashboard/dialer/${data.campaign.id}`;
     } catch (error: any) {
       setMessage(error?.message || "Erro ao enviar contatos para o discador.");
     } finally {
@@ -1229,13 +1233,14 @@ export default function RadarPage() {
               opacity: !selected.length || creatingDialer ? 0.6 : 1,
               cursor: !selected.length || creatingDialer ? "not-allowed" : "pointer",
             }}
-            onClick={sendSelectedToDialer}
+            onClick={()=>void sendSelectedToDialer()}
             disabled={!selected.length || creatingDialer}
           >
             {creatingDialer
               ? "Preparando discador..."
               : `📞 Enviar para Discador (${selected.length})`}
           </button>
+          <VoipSourceButton disabled={!selected.length||creatingDialer||selected.length>400} onClick={()=>void sendSelectedToDialer(true)} label={`Enviar para VoIP (${selected.length})`}/>
         </div>
 
         {message ? (

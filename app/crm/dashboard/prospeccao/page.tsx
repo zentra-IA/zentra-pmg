@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {useRouter} from "next/navigation";
+import VoipSourceButton,{checkVoipImport} from "@/components/julia/VoipSourceButton";
 
 type SearchPlace = {
   id: string;
@@ -302,6 +304,7 @@ function toLeadForm(lead: Lead): LeadForm {
 }
 
 export default function ProspeccaoPage() {
+  const voipRouter=useRouter();
   const [activeTab, setActiveTab] = useState<"buscar" | "meus">("buscar");
   const [view, setView] = useState<"cards" | "list" | "kanban">("cards");
 
@@ -1086,7 +1089,7 @@ export default function ProspeccaoPage() {
     }
   }
 
-  async function createDialerCampaign() {
+  async function createDialerCampaign(voip=false) {
     const chosen = leads.filter(
       (lead) =>
         selectedLeadIds.includes(lead.id) &&
@@ -1123,8 +1126,9 @@ export default function ProspeccaoPage() {
     setBulkBusy("dialer");
 
     try {
+      if(voip)await checkVoipImport();
       const response = await fetch(
-        "/api/crm/dialer/campaigns",
+        voip?"/api/crm/julia-voip":"/api/crm/dialer/campaigns",
         {
           method: "POST",
           headers: {
@@ -1133,13 +1137,13 @@ export default function ProspeccaoPage() {
           cache: "no-store",
           body: JSON.stringify({
             name: name.trim(),
-            source: "PROSPECTING",
+            ...(voip?{action:"create",sourceKind:"PROSPECTING",sourceIds:chosen.map(lead=>lead.id)}:{source: "PROSPECTING",
             manualContacts: chosen.map((lead) => ({
               name: lead.company_name,
               phone: lead.phone,
               externalLeadId: lead.id,
               cnpj: lead.cnpj,
-            })),
+            }))}),
           }),
         }
       );
@@ -1153,8 +1157,7 @@ export default function ProspeccaoPage() {
       }
 
       clearLeadSelection();
-      window.location.href =
-        `/crm/dashboard/dialer/${payload.campaign.id}`;
+      if(voip){if(payload.imported<chosen.length)window.alert(`${payload.imported} contatos importados; demais sem telefone salvo, duplicados ou indisponíveis.`);voipRouter.push(`/crm/dashboard/dialer/julia/voip?campaignId=${encodeURIComponent(payload.campaign.id)}`);}else window.location.href = `/crm/dashboard/dialer/${payload.campaign.id}`;
     } catch (error: any) {
       window.alert(
         error?.message || "Erro ao criar campanha."
@@ -1935,6 +1938,8 @@ export default function ProspeccaoPage() {
                   ? "Criando campanha..."
                   : "📞 Criar campanha"}
               </button>
+
+              <VoipSourceButton disabled={!selectedLeadIds.length||bulkBusy!==null} onClick={()=>void createDialerCampaign(true)} label="Criar campanha VoIP"/>
 
               {selectedLeadIds.length > 0 && (
                 <button
