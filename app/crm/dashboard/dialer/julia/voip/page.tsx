@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import {useCallback,useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
 import {usePmgVoip,voipFetch} from "@/components/julia/VoipGlobal";
 import {parseRows,RESULTS} from "@/lib/julia/voip/policy";
 type Contact={id:string;name:string;phone:string;status:string;attempts:number;nextCallAt:string|null;campaignId:string};
@@ -17,11 +17,21 @@ const card="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3
 export default function PmgVoipPage(){
  const {open,busy:panelBusy}=usePmgVoip();
  const [data,setData]=useState<Data|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(""),[selected,setSelected]=useState(""),[title,setTitle]=useState(""),[paste,setPaste]=useState(""),[sourceId,setSourceId]=useState(""),[filter,setFilter]=useState(""),[q,setQ]=useState(""),[contactQuery,setContactQuery]=useState(""),[from,setFrom]=useState(""),[to,setTo]=useState(""),[showArchived,setShowArchived]=useState(false),[edit,setEdit]=useState<{kind:"schedule"|"reclassify";id:string}|null>(null),[at,setAt]=useState(""),[result,setResult]=useState(""),[notes,setNotes]=useState("");
+ const [password,setPassword]=useState(""),[unlockError,setUnlockError]=useState(""),[unlocking,setUnlocking]=useState(false);
  const serial=useRef(0),mounted=useRef(true);
  const load=useCallback(async(id:string)=>{const token=++serial.current;try{const d:Data=await voipFetch(id?`?campaignId=${encodeURIComponent(id)}`:"");if(mounted.current&&serial.current===token){setData(d);setLoading(false);window.dispatchEvent(new Event("pmg:voip-access"));}}catch(e){if(mounted.current&&serial.current===token){setError(e instanceof Error?e.message:"Acesso indisponível.");setData(null);setLoading(false);}}},[]);
  useEffect(()=>{mounted.current=true;const id=new URLSearchParams(window.location.search).get("campaignId")||"";setSelected(id);void load(id);return()=>{mounted.current=false;serial.current++;};},[load]);
  useEffect(()=>{if(!data)return;const timer=setInterval(()=>{if(document.visibilityState==="visible")void load(selected);},15000);return()=>clearInterval(timer);},[Boolean(data),selected,load]);
  async function action(body:object,after?:(d:any)=>void){if(busy)return;setBusy(true);setError("");try{const d=await voipFetch("",body);if(after)after(d);else await load(selected);}catch(e){setError(e instanceof Error?e.message:"Operação indisponível.");}finally{setBusy(false);}}
+ async function unlock(e:FormEvent<HTMLFormElement>){
+  e.preventDefault();if(unlocking)return;setUnlocking(true);setUnlockError("");
+  try{
+   const r=await fetch("/api/crm/ai-dialer/session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password}),cache:"no-store"});
+   const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||"Não foi possível desbloquear.");
+   setPassword("");setError("");await load(selected);
+  }catch(e){setUnlockError(e instanceof Error?e.message:"Não foi possível desbloquear.");}
+  finally{setPassword("");setUnlocking(false);}
+ }
  function select(id:string){setSelected(id);setEdit(null);setError("");void load(id);}
  const detail=data?.detail; const contacts=detail?.contacts||[];
  const selectedCampaign=detail?.id===selected?detail:null;
@@ -33,7 +43,7 @@ export default function PmgVoipPage(){
  <Link className="font-semibold text-indigo-700" href="/crm/dashboard/dialer/julia">← Discador IA — Júlia</Link>
  <header className="rounded-2xl bg-indigo-950 p-6 text-white"><p className="text-sm font-semibold text-indigo-200">Zentra Sales AI · Telefonia</p><h1 className="text-3xl font-bold my-2">Discador humano Nvoip</h1><p>Ligação no navegador • histórico próprio • acesso protegido da Júlia.</p></header>
  {error&&<div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">{error}</div>}
- {loading?<p>Validando acesso…</p>:!data?<div className={card}><p>Entre e desbloqueie a Júlia para acessar o VoIP.</p><Link href="/crm/dashboard/dialer/julia" className={primary}>Voltar</Link><button className={btn} onClick={()=>void load(selected)}>Consultar novamente</button></div>:<>
+ {loading?<p>Validando acesso…</p>:!data?<div className={card}><p>Entre e desbloqueie a Júlia para acessar o VoIP.</p>{error==="Desbloqueie o Discador IA com sua senha."&&<form className="space-y-3" onSubmit={unlock}><label className="block">Senha da Júlia<input className={field} type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>{unlockError&&<p role="alert" className="text-red-700">{unlockError}</p>}<button className={primary} disabled={unlocking}>{unlocking?"Desbloqueando…":"Desbloquear VoIP"}</button></form>}<Link href="/crm/dashboard/dialer/julia" className={primary}>Voltar</Link><button className={btn} onClick={()=>void load(selected)}>Consultar novamente</button></div>:<>
  {!data.ready?<div className={card}>Ramal ou modo de teste ainda não configurado no servidor.</div>:!data.progressive?<div className={card}><strong>Piloto individual</strong><p>Somente o número autorizado no servidor: {data.testPhone}. A campanha progressiva permanece bloqueada.</p></div>:<div className={card}><strong>Operação progressiva habilitada</strong><p>Uma tentativa por vez, em horário comercial. Confirme a autorização dos contatos e os custos da conta Nvoip.</p></div>}
  {data.pending&&<div className="rounded-xl border border-red-300 bg-red-50 p-4"><strong>Há uma tentativa aguardando confirmação de encerramento: {data.pending.phone}.</strong><p>Não inicie outra ligação. Confira o painel da Nvoip.</p><button className={btn} disabled={panelBusy||busy} onClick={()=>{if(window.confirm("Você verificou no painel da Nvoip que a tentativa terminou e não existe chamada ativa?"))void action({action:"finish",campaignId:data.pending!.campaignId,callId:data.pending!.id,result:"VOIP_REVIEW",notes:"Encerramento verificado pelo operador no provedor",ended:true});}}>Confirmar encerramento e registrar revisão</button></div>}
  {data.due.length>0&&<section className={card}><h2 className="text-xl font-bold">Retornos pendentes</h2>{data.due.map(c=><div key={c.id} className="flex gap-3 items-center flex-wrap border-b pb-2"><span className="flex-1">{c.name} · {c.campaign.name} · {date(c.nextCallAt)}</span><button disabled={panelBusy||!data.ready||!!data.pending} className={primary} onClick={()=>void open(c.campaignId,c.campaign.name,c.id)}>Ligar retorno</button></div>)}</section>}

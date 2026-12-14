@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import ZentraGlobalChat from "@/components/ZentraGlobalChat";
-import PmgVoipProvider from "@/components/julia/VoipGlobal";
+import PmgVoipProvider, { VoipHeaderButton } from "@/components/julia/VoipGlobal";
 
 type IconName =
   | "kanban"
@@ -485,6 +485,7 @@ export default function CrmDashboardLayout({ children }: { children: ReactNode }
           </div>
 
           <div className="pmg-topbar-actions">
+            <VoipHeaderButton />
             <Link href="/crm/dashboard/assistant" className="pmg-btn pmg-btn-light">
               <Icon name="bot" />
               <span>Painel IA</span>
