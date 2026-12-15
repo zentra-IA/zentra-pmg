@@ -21,7 +21,7 @@ export async function voipOverview(db:Prisma.TransactionClient,scope:Scope,param
  }
  // Escopo do usuário em todas as consultas; agrupamento por número normalizado já armazenado.
  // Opt-out prevalece inclusive quando registrado numa campanha arquivada do mesmo usuário.
- const rows=await db.$queryRaw<Array<{id:string;name:string;phone:string;status:string;attempts:number;nextCallAt:Date|null;campaignId:string;campaignName:string;segment:string|null;sourceKind:string;result:string|null;notes:string|null;responsibleName:string|null;whatsapp:string|null;finishedAt:Date|null;total:number}>>`
+ const rows=await db.$queryRaw<Array<{id:string;name:string;phone:string;status:string;attempts:number;nextCallAt:Date|null;campaignId:string;campaignName:string;campaignNames:string;segment:string|null;sourceKind:string;result:string|null;notes:string|null;responsibleName:string|null;whatsapp:string|null;finishedAt:Date|null;total:number}>>`
  WITH candidates AS (
  SELECT c.id,c.name,c.phone,c.status,c.attempts,c."nextCallAt",c."campaignId",p.name AS "campaignName",c.segment,c."sourceKind",l.result,l.notes,l."responsibleName",l.whatsapp,l."finishedAt",p."createdAt" AS campaign_created,
  EXISTS(SELECT 1 FROM pmg_voip_calls b WHERE b.company_id=${company}::uuid AND b.user_id=${user}::uuid AND b.phone=c.phone AND b.result='NO_CONTACT') AS blocked
@@ -31,8 +31,8 @@ export async function voipOverview(db:Prisma.TransactionClient,scope:Scope,param
  ), ranked AS (
  SELECT *,row_number() OVER(PARTITION BY phone ORDER BY CASE WHEN blocked OR status='BLOCKED' THEN 0 WHEN status='RESERVED' THEN 1 WHEN status='PENDING' AND "nextCallAt" IS NOT NULL THEN 2 ELSE 3 END,"finishedAt" DESC NULLS LAST,campaign_created DESC,id) AS rank FROM candidates
  ), filtered AS (
- SELECT id,name,phone,CASE WHEN blocked THEN 'BLOCKED' ELSE status END AS status,attempts,"nextCallAt","campaignId","campaignName",segment,"sourceKind",result,notes,"responsibleName",whatsapp,"finishedAt" FROM ranked WHERE rank=1
- AND (${segment}='' OR COALESCE(segment,'')=${segment}) AND (${origin}='' OR "sourceKind"=${origin}) AND (${campaign}='' OR "campaignId"=${campaign}) AND (${result}='' OR COALESCE(result,'')=${result}) AND (${search}='' OR strpos(lower(name||' '||phone),lower(${search}))>0)
+ SELECT id,name,phone,CASE WHEN blocked THEN 'BLOCKED' ELSE status END AS status,attempts,"nextCallAt","campaignId","campaignName",(SELECT string_agg(DISTINCT pc.name, ', ' ORDER BY pc.name) FROM pmg_voip_contacts cc JOIN pmg_voip_campaigns pc ON pc.id=cc."campaignId" WHERE cc.phone=ranked.phone AND pc.company_id=${company}::uuid AND pc.user_id=${user}::uuid AND NOT pc.archived) AS "campaignNames",segment,"sourceKind",result,notes,"responsibleName",whatsapp,"finishedAt" FROM ranked WHERE rank=1
+ AND (${segment}='' OR COALESCE(segment,'')=${segment}) AND (${origin}='' OR "sourceKind"=${origin}) AND (${campaign}='' OR EXISTS(SELECT 1 FROM pmg_voip_contacts cc JOIN pmg_voip_campaigns pc ON pc.id=cc."campaignId" WHERE cc.phone=ranked.phone AND pc.id=${campaign} AND pc.company_id=${company}::uuid AND pc.user_id=${user}::uuid AND NOT pc.archived)) AND (${result}='' OR COALESCE(result,'')=${result}) AND (${search}='' OR strpos(lower(name||' '||phone),lower(${search}))>0)
  ) SELECT *,count(*) OVER()::int AS total FROM filtered ORDER BY name,phone LIMIT 120 OFFSET ${page*120}`;
  return {rows,total:rows[0]?.total??0,page};
 }
