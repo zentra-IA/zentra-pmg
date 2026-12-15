@@ -43,6 +43,8 @@ export function VoipEntry(){
  return <Link href="/crm/dashboard/dialer/julia/voip" style={{display:"inline-block",padding:"12px 18px",borderRadius:12,background:"#4338ca",color:"white",fontWeight:800,margin:"12px 0",textDecoration:"none"}}>☎ Ligação humana · Nvoip</Link>;
 }
 export default function PmgVoipProvider({children}:{children:ReactNode}){
+ const pathname=usePathname();
+ const inDesk=pathname==="/crm/dashboard/dialer/julia/voip";
  const [panel,setPanel]=useState<Panel|null>(null),[min,setMin]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const lock=useRef(false),generation=useRef(0);
  const [watch,setWatch]=useState(false),[due,setDue]=useState<Array<{id:string;name:string;campaignId:string;campaign:{name:string}}>>([]);
@@ -62,9 +64,9 @@ export default function PmgVoipProvider({children}:{children:ReactNode}){
  return <Ctx.Provider value={{open,busy:busy||!!panel,panelOpen:!!panel,restore:()=>setMin(false)}}>{children}
  {due.length>0&&!panel&&<aside style={{position:"fixed",left:16,bottom:20,zIndex:1400,maxWidth:300,background:"#fff7ed",color:"#78350f",padding:12,borderRadius:12,border:"1px solid #f59e0b"}}><strong>{due.length} retorno(s) VoIP pendente(s)</strong><p>{due[0].name}</p><Link className="underline" href={`/crm/dashboard/dialer/julia/voip?campaignId=${encodeURIComponent(due[0].campaignId)}`}>Ver agenda</Link></aside>}
  {error&&<div role="alert" style={{position:"fixed",right:16,bottom:90,zIndex:1500,maxWidth:380,background:"white",padding:16,border:"1px solid #f59e0b",borderRadius:12}}>{error}<button className="ml-3 underline" onClick={()=>setError("")}>Fechar</button></div>}
- {panel&&panel.gate.config&&<aside aria-label="Discador flutuante PMG" style={{position:"fixed",right:16,bottom:90,zIndex:1500,width:min?"min(300px,calc(100vw - 32px))":"min(420px,calc(100vw - 32px))",maxHeight:"calc(100dvh - 120px)",overflowY:"auto",background:"white",color:"#172033",borderRadius:20,boxShadow:"0 15px 50px #0004",border:"1px solid #ddd"}}>
-  <header className="sticky top-0 z-10 flex gap-2 items-center bg-indigo-800 text-white p-4"><strong className="flex-1">PMG · Nvoip humano</strong><button onClick={()=>setMin(x=>!x)} className="rounded border px-3 py-2">{min?"+":"−"}</button><button className="rounded border px-3 py-2" onClick={()=>{if(window.confirm("Desconectar o ramal? Se houver chamada, confirme o encerramento na Nvoip e revise a tentativa antes de continuar."))close();}}>Fechar</button></header>
-  <div className="p-3" style={{display:min?"none":undefined}}><VoipProgressive config={panel.gate.config} ramal={panel.gate.ramal} campaignId={panel.id} name={panel.name} minimized={min} targetContactId={panel.targetContactId} segment={panel.segment}/></div>
+ {panel&&panel.gate.config&&<aside aria-label="Discador flutuante PMG" style={{position:"fixed",right:16,bottom:90,zIndex:1500,width:min?"min(360px,calc(100vw - 32px))":inDesk?"min(1060px,calc(100vw - 32px))":"min(480px,calc(100vw - 32px))",maxHeight:"calc(100dvh - 120px)",overflowY:"auto",background:"white",color:"#172033",borderRadius:20,boxShadow:"0 15px 50px #0004",border:"1px solid #ddd"}}>
+  <header className="sticky top-0 z-10 flex gap-2 items-center bg-indigo-800 text-white p-4"><strong className="flex-1">Mesa de ligações · VoIP</strong><button aria-label={min?"Expandir mesa":"Minimizar mesa"} onClick={()=>setMin(x=>!x)} className="rounded border px-3 py-2">{min?"+":"−"}</button><button className="rounded border px-3 py-2" onClick={()=>{if(window.confirm("Desconectar o ramal? Se houver chamada, confirme o encerramento na Nvoip e revise a tentativa antes de continuar."))close();}}>Fechar</button></header>
+  <div className="p-3"><VoipProgressive config={panel.gate.config} ramal={panel.gate.ramal} campaignId={panel.id} name={panel.name} minimized={min} wide={inDesk&&!min} targetContactId={panel.targetContactId} segment={panel.segment}/></div>
  </aside>}
  </Ctx.Provider>;
 }
