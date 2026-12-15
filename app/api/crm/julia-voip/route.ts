@@ -7,6 +7,7 @@ import {MAX_TALK_SECONDS,quotaRemaining} from "@/lib/julia/voip/quota";
 import type { Prisma } from "@prisma/client";
 import {normalizeSegment} from "@/lib/julia/voip/kanban";
 import {importSource,commercialInfo} from "@/lib/julia/voip/sources";
+import {voipOverview} from "@/lib/julia/voip/overview";
 import {crmBlocked,handoff} from "@/lib/julia/voip/commercial";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -31,6 +32,20 @@ export async function GET(req:NextRequest){return handleApi(req,async()=>{
   if(!exists?.present)fail(403,"VoIP desativado.");
  }
  const scope={company_id:a.companyId,user_id:a.userId};
+ if(req.nextUrl.searchParams.get("view")==="queue"){
+  const id=str(req.nextUrl.searchParams.get("campaignId"),100);
+  const campaign=await prisma.pmgVoipCampaign.findFirst({where:{...scope,id,archived:false},select:{id:true}});
+  if(!campaign)fail(404,"Campanha não encontrada.");
+  const seg=req.nextUrl.searchParams.get("segment");
+  const where={campaignId:id,...(seg===null?{}:{segment:normalizeSegment(seg)})};
+  const pendingWhere={...where,status:"PENDING",OR:[{nextCallAt:null},{nextCallAt:{lte:new Date()}}]};
+  const [total,remaining,processed,rows]=await Promise.all([
+   prisma.pmgVoipContact.count({where}),prisma.pmgVoipContact.count({where:{...where,status:"PENDING"}}),prisma.pmgVoipContact.count({where:{...where,status:{in:["DONE","BLOCKED"]}}}),
+   prisma.pmgVoipContact.findMany({where:pendingWhere,orderBy:{position:"asc"},take:8,select:{id:true,name:true,phone:true}})
+  ]);
+  return ok({total,remaining,processed,rows});
+ }
+ if(req.nextUrl.searchParams.get("view")==="overview")return ok(await voipOverview(prisma,scope,req.nextUrl.searchParams));
  const pending=await prisma.pmgVoipCall.findFirst({where:{...scope,state:ACTIVE},select:{id:true,campaignId:true,phone:true}});
  if(req.nextUrl.searchParams.get("view")==="pending")return ok({pending});
  if(req.nextUrl.searchParams.get("view")==="due"){
