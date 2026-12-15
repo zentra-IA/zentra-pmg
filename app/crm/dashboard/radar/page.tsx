@@ -1240,7 +1240,7 @@ export default function RadarPage() {
               ? "Preparando discador..."
               : `📞 Enviar para Discador (${selected.length})`}
           </button>
-          <VoipSourceButton disabled={!selected.length||creatingDialer||selected.length>400} onClick={()=>void sendSelectedToDialer(true)} label={`Enviar para VoIP (${selected.length})`}/>
+          <VoipSourceButton disabled={!selected.length||creatingDialer} onClick={()=>void sendSelectedToDialer(true)} label={`Enviar para VoIP (${selected.length})`}/>
         </div>
 
         {message ? (

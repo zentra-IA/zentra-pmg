@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, requireJulia, handleApi, LIVE_STATUSES } from "@/lib/julia/campaign";
 import { voipGate, fail } from "@/lib/julia/voip/server";
 import { pilotPhone } from "@/lib/julia/voip/voip-pilot";
-import { parseRows, RESULTS, MAX_ATTEMPTS, workHours, validSchedule } from "@/lib/julia/voip/policy";
+import { parseRows, RESULTS, workHours, validSchedule } from "@/lib/julia/voip/policy";
+import {MAX_TALK_SECONDS,quotaRemaining} from "@/lib/julia/voip/quota";
 import type { Prisma } from "@prisma/client";
 import {normalizeSegment} from "@/lib/julia/voip/kanban";
 import {importSource,commercialInfo} from "@/lib/julia/voip/sources";
@@ -12,8 +13,14 @@ export const dynamic="force-dynamic";
 const ok=(data:object={})=>NextResponse.json({success:true,...data},{headers:{"Cache-Control":"no-store"}});
 const str=(v:unknown,n=180)=>typeof v==="string"?v.trim().slice(0,n):"";
 const REVIEW="VOIP_REVIEW";
-const RECENT=30*86400_000;
 const ACTIVE="RESERVED";
+async function usage(tx:Prisma.TransactionClient,companyId:string,gate:ReturnType<typeof voipGate>){
+ if(!gate.cycle)return null;
+ const where={company_id:companyId,ramal:gate.ramal,state:"FINISHED",createdAt:{gte:gate.cycle.from,lt:gate.cycle.to}};
+ const [sum,unknown]=await Promise.all([tx.pmgVoipCall.aggregate({where,_sum:{durationSeconds:true}}),tx.pmgVoipCall.count({where:{...where,durationSeconds:null,result:{notIn:["NO_ANSWER","BUSY","INVALID_NUMBER"]}}})]);
+ const usedSeconds=(sum._sum.durationSeconds||0)+gate.cycle.baseline;
+ return {usedSeconds,remainingSeconds:quotaRemaining(usedSeconds,0),limitSeconds:MAX_TALK_SECONDS,unknown,cycleEnd:gate.cycle.to.toISOString()};
+}
 
 export async function GET(req:NextRequest){return handleApi(req,async()=>{
  const a=await requireJulia(req); const gate=voipGate();
@@ -38,25 +45,26 @@ export async function GET(req:NextRequest){return handleApi(req,async()=>{
  ]);
  const detail=campaignId?await prisma.pmgVoipCampaign.findFirst({where:{...scope,id:campaignId},include:{contacts:{orderBy:{position:"asc"},include:{calls:{where:{...scope,state:"FINISHED"},orderBy:[{createdAt:"desc"},{id:"desc"}],take:1,select:{id:true,result:true,notes:true,responsibleName:true,whatsapp:true,finishedAt:true}}}},calls:{orderBy:{createdAt:"desc"},take:1200}}}):null;
  if(campaignId&&!detail)fail(404,"Campanha não encontrada.");
- return ok({campaigns,sourceCampaigns,detail,pending,due,progressive:gate.progressive,ready:gate.ready,testPhone:gate.progressive?null:gate.testPhone});
+ return ok({campaigns,sourceCampaigns,detail,pending,due,progressive:gate.progressive,ready:gate.ready,testPhone:gate.progressive?null:gate.testPhone,usage:await usage(prisma,a.companyId,gate)});
 });}
 
 export async function POST(req:NextRequest){return handleApi(req,async()=>{
  const a=await requireJulia(req,true); const gate=voipGate();
  const b=await req.json(); const action=str(b.action,40); const campaignId=str(b.campaignId,100);
  // Permitir encerrar/revisar tentativa persistida mesmo após desligamento da feature.
- if(!gate.enabled&&!['finish','release-undialed'].includes(action))fail(403,"VoIP desativado.");
+ if(!gate.enabled&&!['finish','release-undialed','confirm-duration'].includes(action))fail(403,"VoIP desativado.");
  const scope={company_id:a.companyId,user_id:a.userId};
  const data=await prisma.$transaction(async(tx)=>{
   // MESMO lock PostgreSQL utilizado pelo Vapi/Júlia. Não chamar provedores dentro da transação.
   await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(hashtext(${a.companyId})::bigint)`;
   if(action==="create"){
    const name=str(b.name); if(!name)fail(400,"Informe o nome da campanha.");
+   if(typeof b.text==="string"&&b.text.length>100000)fail(400,"Texto grande demais para uma importação. Divida em lotes na mesma campanha.");
    let rows=parseRows(str(b.text,100000)).map(x=>({...x,sourceKind:"MANUAL",sourceRef:null as string|null}));
    const kind=str(b.sourceKind,30);
    if(kind==="RADAR"||kind==="PROSPECTING"){rows=await importSource(tx,a,kind,b.sourceIds);}
    else if(b.sourceId){
-    const source=await tx.juliaCampaign.findFirst({where:{...scope,id:str(b.sourceId,100)},include:{contacts:{orderBy:{createdAt:"asc"},take:400}}});
+    const source=await tx.juliaCampaign.findFirst({where:{...scope,id:str(b.sourceId,100)},include:{contacts:{orderBy:{createdAt:"asc"},}}});
     if(!source)fail(404,"Lista da Júlia não encontrada.");
     const seen=new Set<string>();
     rows=source.contacts.flatMap((c,i)=>{const phone=pilotPhone(c.phone);if(!phone||seen.has(phone)||c.status==="DO_NOT_CALL")return [];seen.add(phone);return [{name:c.name,phone,position:i,sourceKind:"JULIA",sourceRef:null,segment:null}];});
@@ -78,9 +86,9 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
    if(campaign.archived||await tx.pmgVoipCall.count({where:{...scope,campaignId,state:ACTIVE}}))fail(409,"Encerre a tentativa e restaure a campanha antes de adicionar contatos.");
    const existing=await tx.pmgVoipContact.findMany({where:{campaignId},select:{phone:true,position:true}});
    const seen=new Set(existing.map(x=>x.phone));const max=existing.reduce((n,x)=>Math.max(n,x.position),-1);
+   if(typeof b.text==="string"&&b.text.length>100000)fail(400,"Texto grande demais para uma importação. Divida em lotes na mesma campanha.");
    const rows=parseRows(str(b.text,100000)).filter(x=>!seen.has(x.phone));
    if(!rows.length)fail(400,"Nenhum contato novo válido.");
-   if(existing.length+rows.length>400)fail(400,"Limite de 400 contatos por campanha.");
    await tx.pmgVoipContact.createMany({data:rows.map((x,i)=>({...x,campaignId,position:max+i+1}))});return {imported:rows.length};
   }
   if(action==="archive"||action==="restore"){
@@ -96,15 +104,16 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
    if(await tx.pmgVoipCall.count({where:{state:ACTIVE,OR:[{company_id:a.companyId},{user_id:a.userId},{ramal:gate.ramal}]} }))fail(409,"Existe tentativa VoIP não encerrada. Revise antes de continuar.");
    if(await tx.juliaContact.count({where:{status:{in:LIVE_STATUSES},campaign:{company_id:a.companyId}}}))fail(409,"Existe ligação IA em andamento. Aguarde a conclusão.");
    // Falhas/incertezas persistem como reserva até verificação; jamais liberar por expiração.
-   const recent=new Date(Date.now()-RECENT);
-   const since=new Date(Date.now()-86400_000);
-   if(await tx.pmgVoipCall.count({where:{company_id:a.companyId,createdAt:{gte:since}}})>=gate.dailyLimit)fail(429,"Limite de ligações VoIP das últimas 24 horas atingido.");
+   const meter=await usage(tx,a.companyId,gate);
+   if(!meter||!gate.cycle)fail(403,"Confirme o ciclo de franquia Nvoip no servidor.");
+   if(meter.unknown)fail(409,"Há duração de ligação não confirmada neste ciclo. Confira o histórico da Nvoip antes de prosseguir.");
+   if(meter.remainingSeconds<=0)fail(429,"Teto interno de 295 minutos atingido.");
    const target=str(b.targetContactId,100);
    // No modo piloto, uma única tentativa por acionamento, só no número permitido.
    if(!gate.progressive&&!target)fail(403,"Piloto: selecione o contato individual de teste.");
    const segment=b.segment;
    if(segment!==undefined&&segment!==null&&(typeof segment!=="string"||!normalizeSegment(segment)||segment!==normalizeSegment(segment)))fail(400,"Filtro de segmento inválido.");
-   const candidates=await tx.pmgVoipContact.findMany({where:{campaignId,status:"PENDING",attempts:{lt:MAX_ATTEMPTS},OR:[{nextCallAt:null},{nextCallAt:{lte:new Date()}}],...(target?{id:target}:{}),...(!target&&segment!==undefined?{segment:normalizeSegment(segment)}:{})},orderBy:{position:"asc"},take:400});
+   const candidates=await tx.pmgVoipContact.findMany({where:{campaignId,status:"PENDING",OR:[{nextCallAt:null},{nextCallAt:{lte:new Date()}}],...(target?{id:target}:{}),...(!target&&segment!==undefined?{segment:normalizeSegment(segment)}:{})},orderBy:{position:"asc"}});
    for(const c of candidates){
     const phone=pilotPhone(c.phone);
     if(!phone||(!gate.progressive&&phone!==gate.testPhone))continue;
@@ -113,20 +122,21 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
      tx.juliaContact.findFirst({where:{phone,status:"DO_NOT_CALL",campaign:{company_id:a.companyId}},select:{id:true}})
     ]);
     if(voipBlock||iaBlock||await crmBlocked(tx,a.companyId,phone)){await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"BLOCKED",nextCallAt:null}});continue;}
-    // Evita repetição por outras campanhas. Retorno explícito no mesmo contato pode prosseguir.
-    const [otherVoip,otherIA]=await Promise.all([
-     tx.pmgVoipCall.findFirst({where:{company_id:a.companyId,phone,contactId:{not:c.id},createdAt:{gte:recent},state:{not:"RELEASED"}},select:{id:true}}),
-     tx.juliaContact.findFirst({where:{phone,campaign:{company_id:a.companyId},attempts:{gt:0},startedAt:{gte:recent}},select:{id:true}})
-    ]);
-    if(otherVoip||otherIA)continue;
     const profile=await commercialInfo(tx,a,c);
     if(!profile.allowed)continue;
     const previous=await tx.pmgVoipCall.findFirst({where:{...scope,contactId:c.id,state:"FINISHED"},orderBy:{createdAt:"desc"},select:{responsibleName:true,whatsapp:true,notes:true,result:true}});
     const attempt=await tx.pmgVoipCall.create({data:{...scope,requestId,campaignId,contactId:c.id,phone,ramal:gate.ramal}});
     await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"RESERVED",attempts:{increment:1},segment:c.segment||normalizeSegment(profile.info.segment)}});
-    return {row:{id:c.id,name:c.name,phone,callId:attempt.id,commercial:{...profile.info,segment:c.segment||profile.info.segment},previous,responsibleName:previous?.responsibleName||profile.info.responsibleName||"",whatsapp:previous?.whatsapp||""}};
+    return {row:{id:c.id,name:c.name,phone,callId:attempt.id,remainingSeconds:meter.remainingSeconds,cycleEnd:meter.cycleEnd,commercial:{...profile.info,segment:c.segment||profile.info.segment},previous,responsibleName:previous?.responsibleName||profile.info.responsibleName||"",whatsapp:previous?.whatsapp||""}};
    }
    return {row:null};
+  }
+  if(action==="confirm-duration"){
+   const call=await tx.pmgVoipCall.findFirst({where:{...scope,campaignId,id:str(b.callId,100),state:"FINISHED",durationSeconds:null}});
+   const seconds=b.durationSeconds;
+   if(!call||b.confirmed!==true||typeof seconds!=="number"||!Number.isInteger(seconds)||seconds<0||seconds>86400)fail(400,"Confirme a duração no painel Nvoip.");
+   const history:Prisma.InputJsonValue=[...(Array.isArray(call.history)?call.history:[]),{type:"duration_confirmed",seconds,at:new Date().toISOString(),userId:a.userId}];
+   await tx.pmgVoipCall.update({where:{id:call.id},data:{durationSeconds:seconds,history}});return {};
   }
   if(action==="finish"||action==="release-undialed"||action==="reclassify"){
    const call=await tx.pmgVoipCall.findFirst({where:{...scope,campaignId,id:str(b.callId,100)},include:{contact:true}});
@@ -145,11 +155,12 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
    if(action==="reclassify"){const latest=await tx.pmgVoipCall.findFirst({where:{contactId:call.contactId,state:{not:"RELEASED"}},orderBy:{createdAt:"desc"},select:{id:true}});if(latest?.id!==call.id)fail(409,"Classifique apenas a tentativa mais recente.");}
    if((call.contact.status==="RESERVED"||call.contact.status==="BLOCKED")&&action==="reclassify")fail(409,"Contato com chamada ativa.");
    const nextCallAt=result==="CALLBACK"?validSchedule(b.nextCallAt):null;
-   if(result==="CALLBACK"&&(!nextCallAt||call.contact.attempts>=MAX_ATTEMPTS))fail(400,"Retorno: de 15 minutos a 30 dias, em horário comercial, até 3 tentativas.");
+   if(result==="CALLBACK"&&!nextCallAt)fail(400,"Retorno: de 15 minutos a 30 dias, em horário comercial.");
    const notes=str(b.notes,1500); const details=b.details&&typeof b.details==="object"?b.details:{};
    const whatsapp=details.whatsapp?pilotPhone(str(details.whatsapp,40)):null;
    if(details.whatsapp&&!whatsapp)fail(400,"WhatsApp inválido.");
    const duration=Number(b.durationSeconds);const durationSeconds=typeof b.durationSeconds==="number"&&Number.isInteger(duration)&&duration>=0&&duration<=86400?duration:null;
+   if(action==="finish"&&durationSeconds===null)fail(400,"Informe a duração SIP confirmada (zero se não houve atendimento).");
    const history:Prisma.InputJsonValue=action==="reclassify"?[...(Array.isArray(call.history)?call.history:[]),{result:call.result,notes:call.notes,at:new Date().toISOString(),userId:a.userId}]:[];
    // Atividade e resultado na mesma transação. Nunca criar pedido ou mensagem.
    const linked=await handoff(tx,a,{phone:call.phone,name:call.contact.name,result,notes,nextCallAt,whatsapp,callId:call.id});
@@ -167,7 +178,7 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
    if(campaign.archived)fail(409,"Restaure a campanha antes de reagendar.");
    const c=await tx.pmgVoipContact.findFirst({where:{campaignId,id:str(b.contactId,100)}});
    const at=validSchedule(b.nextCallAt);
-   if(!c||!at||c.attempts<1||c.attempts>=MAX_ATTEMPTS||c.status==="BLOCKED"||c.status==="RESERVED")fail(409,"Contato ou data não elegível para reagendamento.");
+   if(!c||!at||c.attempts<1||c.status==="BLOCKED"||c.status==="RESERVED")fail(409,"Contato ou data não elegível para reagendamento.");
    const last=await tx.pmgVoipCall.findFirst({where:{contactId:c.id,state:"FINISHED"},orderBy:{createdAt:"desc"}});
    if(!last||["NO_CONTACT","INVALID_NUMBER"].includes(last.result||""))fail(409,"Contato não elegível para reagendamento.");
    if(await tx.pmgVoipCall.count({where:{company_id:a.companyId,phone:c.phone,result:"NO_CONTACT"}})||await tx.juliaContact.count({where:{phone:c.phone,status:"DO_NOT_CALL",campaign:{company_id:a.companyId}}}))fail(403,"Contato bloqueado.");
