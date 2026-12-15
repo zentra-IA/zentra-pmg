@@ -8,7 +8,7 @@ import type { Prisma } from "@prisma/client";
 import {normalizeSegment} from "@/lib/julia/voip/kanban";
 import {importSource,commercialInfo} from "@/lib/julia/voip/sources";
 import {voipOverview} from "@/lib/julia/voip/overview";
-import {retryEligible,normalQueueDate} from "@/lib/julia/voip/operations";
+import {retryEligible,repeatEligible,normalQueueDate} from "@/lib/julia/voip/operations";
 import {crmBlocked,handoff} from "@/lib/julia/voip/commercial";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -114,6 +114,21 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
   if(action==="rename"){
    const name=str(b.name);if(!name)fail(400,"Informe o nome da campanha.");
    await tx.pmgVoipCampaign.update({where:{id:campaignId},data:{name}});return {};
+  }
+  if(action==="repeat-campaign"){
+   if(!gate.ready||!gate.progressive||campaign.archived||b.authorized!==true)fail(403,"Confirme a autorização para repetir a campanha comercial.");
+   if(await tx.pmgVoipCall.count({where:{state:ACTIVE,OR:[{company_id:a.companyId},{user_id:a.userId},{ramal:gate.ramal}]}}))fail(409,"Encerre a tentativa ativa antes de repetir.");
+   const segment=b.segment;
+   if(segment!==undefined&&segment!==null&&(typeof segment!=="string"||!normalizeSegment(segment)||segment!==normalizeSegment(segment)))fail(400,"Filtro de segmento inválido.");
+   const where={campaignId,...(segment!==undefined?{segment:normalizeSegment(segment)}:{})};
+   const contacts=await tx.pmgVoipContact.findMany({where:{...where,status:"DONE",nextCallAt:null},include:{calls:{where:{...scope,state:"FINISHED"},orderBy:[{createdAt:"desc"},{id:"desc"}],take:1,select:{result:true}}}});
+   const eligible=contacts.filter(c=>repeatEligible({...c,result:c.calls[0]?.result}));
+   const ids=eligible.map(c=>c.id);
+   // Preserve all call records and attempts. Reservation still checks opt-out, other campaigns' agenda, ownership and quota.
+   if(ids.length)await tx.pmgVoipContact.updateMany({where:{...where,id:{in:ids},status:"DONE",nextCallAt:null},data:{status:"PENDING"}});
+   const pending=await tx.pmgVoipContact.count({where:{...where,status:"PENDING",nextCallAt:null}});
+   if(!pending)fail(409,"Não há contatos elegíveis para repetir. Confira bloqueios e retornos na agenda.");
+   return {requeued:ids.length,pending};
   }
   if(action==="retry"){
    if(!gate.ready||!gate.progressive||campaign.archived)fail(403,"Habilite a operação comercial para repetir ligações.");
