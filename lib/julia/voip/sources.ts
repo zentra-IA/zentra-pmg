@@ -13,7 +13,7 @@ const radarSelect={id:true,name:true,phone1:true,phone2:true,externalId:true,cit
 const externalWhere=(a:Access)=>({company_id:a.companyId,seller_id:a.userId,status:{not:"descartado"}});
 const externalSelect={id:true,company_name:true,phone:true,owner_name:true,buyer_name:true,whatsapp:true,notes:true,address:true,email:true,cnpj:true,prospect_company:{select:{city_hint:true,region_hint:true,segment_hint:true}}} as const;
 export async function importSource(tx:Prisma.TransactionClient,a:Access,kind:string,raw:unknown){
- if(!Array.isArray(raw)||raw.length<1||raw.length>400)fail(400,"Selecione de 1 a 400 contatos.");
+ if(!Array.isArray(raw)||raw.length<1)fail(400,"Selecione pelo menos um contato.");
  const ids=[...new Set(raw.filter((x):x is string=>typeof x==="string"&&x.length>0&&x.length<=100))];
  if(ids.length!==new Set(raw).size)fail(400,"Identificadores inválidos.");
  if(kind==="PROSPECTING"&&ids.some(id=>!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))fail(400,"Identificador de prospecção inválido.");

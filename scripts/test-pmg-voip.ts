@@ -1,3 +1,4 @@
+import {MAX_TALK_SECONDS,quotaRemaining,quotaCycle} from "../lib/julia/voip/quota";
 import {normalizeSegment,voipStage,VOIP_STAGES} from "../lib/julia/voip/kanban";
 import assert from "node:assert/strict";
 import { pilotPhone,pilotConfig,pilotRamal,pilotTarget } from "../lib/julia/voip/voip-pilot";
@@ -13,7 +14,7 @@ test("SIP nacional sem +55",()=>assert.equal(pilotTarget("+551133334444","app.nv
 test("config apenas WSS Nvoip",()=>{assert.ok(pilotConfig("wss://app.nvoip.com.br:7443/","app.nvoip.com.br","national"));assert.equal(pilotConfig("ws://app.nvoip.com.br","app.nvoip.com.br","national"),null);assert.equal(pilotConfig("wss://nvoip.com.br.evil.test","app.nvoip.com.br","national"),null);assert.equal(pilotConfig("wss://user:pass@app.nvoip.com.br","app.nvoip.com.br","national"),null);});
 test("ramal tem formato numerico",()=>{assert.ok(pilotRamal("12345"));assert.equal(pilotRamal("123;foo"),false);});
 test("deduplicacao lista",()=>assert.deepEqual(parseRows("Empresa;1133334444\nDuplicado;+551133334444\nInvalido;000\nOutra;14999990000").map(x=>x.phone),["1133334444","14999990000"]));
-test("maximo 400 linhas",()=>assert.ok(parseRows(Array.from({length:500},(_,i)=>`A;113333${String(i).padStart(4,"0")}`).join("\n")).length===400));
+test("lista maior que 400 linhas",()=>assert.ok(parseRows(Array.from({length:500},(_,i)=>`A;113333${String(i).padStart(4,"0")}`).join("\n")).length===500));
 test("ocupado",()=>assert.deepEqual(classifyVoipEnd({...sip,code:486}),{result:"BUSY",pause:false}));
 test("nao atendeu",()=>assert.deepEqual(classifyVoipEnd({...sip,code:408}),{result:"NO_ANSWER",pause:false}));
 test("invalido",()=>assert.deepEqual(classifyVoipEnd({...sip,code:404}),{result:"INVALID_NUMBER",pause:false}));
@@ -32,4 +33,6 @@ test("kanban bloqueio prevalece",()=>{assert.equal(voipStage("BLOCKED",null,"SAL
 test("kanban resultados comerciais",()=>{for(const [result,stage] of [["ANSWERED","ANSWERED"],["INTERESTED","INTERESTED"],["WHATSAPP_REQUEST","WHATSAPP"],["SALE","SALE"],["NO_INTEREST","NO_INTEREST"],["CALLBACK","CALLBACK"]])assert.equal(voipStage("DONE",null,result),stage);});
 test("kanban falhas e revisao",()=>{for(const r of ["NO_ANSWER","BUSY","VOICEMAIL"])assert.equal(voipStage("DONE",null,r),"NO_ANSWER");for(const r of ["INVALID_NUMBER","WRONG_PERSON","BUSINESS_CLOSED"])assert.equal(voipStage("DONE",null,r),"INVALID");assert.equal(voipStage("DONE",null,"VOIP_REVIEW"),"REVIEW");assert.equal(voipStage("DONE",null,null),"REVIEW");});
 test("kanban todas as etapas sao distintas",()=>assert.equal(new Set(VOIP_STAGES.map(s=>s.id)).size,12));
+test("franquia 295 minutos",()=>{assert.equal(MAX_TALK_SECONDS,17700);assert.equal(quotaRemaining(17699,0),1);assert.equal(quotaRemaining(17700,0),0);assert.equal(quotaRemaining(18000,0),0);assert.equal(quotaRemaining(120,60),17520);});
+test("ciclo confirmado e vigente",()=>{const start="2026-12-15T13:00:00Z",end="2027-01-15T13:00:00Z";assert.ok(quotaCycle(start,end,"0",Date.parse(start)));assert.equal(quotaCycle(start,end,"0",Date.parse(end)),null);assert.equal(quotaCycle(start,end,"",Date.parse(start)),null);assert.equal(quotaCycle(start,end,"-1",Date.parse(start)),null);});
 console.log(`${n} testes unitarios OK`);
