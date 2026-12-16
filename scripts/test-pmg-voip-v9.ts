@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import {voipSettleRemaining,voipRefusalDetail,autoAdvanceVoipFailure} from "../lib/julia/voip/voip-end";
+assert.equal(voipSettleRemaining(0,10000),0);
+assert.equal(voipSettleRemaining(1000,2500),3500);
+assert.equal(voipSettleRemaining(1000,6000),0);
+assert.equal(voipSettleRemaining(1000,9000),0);
+const refusal={accepted:false,originator:"remote",code:403,cause:"Forbidden",reason:"Forbidden\n",at:"2026-12-16T13:00:00Z",callId:"test-call",retryAfter:"60"};
+assert.equal(autoAdvanceVoipFailure(refusal),false);
+const detail=voipRefusalDetail(refusal);
+assert.ok(detail.includes("SIP 403")&&detail.includes("Call-ID test-call")&&detail.includes("Retry-After 60"));
+assert.ok(!detail.includes("\n"));
+assert.ok(!voipRefusalDetail({...refusal,reason:"a".repeat(500)}).includes("a".repeat(161)));
+console.log("OK V9: intervalo local, diagnostico SIP e recusa do provedor preservada");

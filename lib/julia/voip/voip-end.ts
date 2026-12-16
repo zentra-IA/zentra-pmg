@@ -29,3 +29,14 @@ export function autoAdvanceVoipFailure(e:FinalFailure):boolean {
 export function voipFailureDelay(consecutive:number):number {
  return Math.min(60000,3000*Math.pow(2,Math.max(0,Math.min(5,consecutive-1))));
 }
+
+// Local settling margin, not a provider-advertised rate limit or proof of BYE acknowledgement.
+export const VOIP_SETTLE_MS=5000;
+export function voipSettleRemaining(endedAt:number,now:number):number {
+ return endedAt>0?Math.max(0,VOIP_SETTLE_MS-(now-endedAt)):0;
+}
+// Keep only selected diagnostic fields; never dump the SIP message or auth headers.
+export function voipRefusalDetail(e:FinalFailure & {callId?:string;retryAfter?:string;at:string}):string {
+ const clean=(v:unknown)=>String(v??"").replace(/[\x00-\x1f\x7f]/g," ").slice(0,160).trim();
+ return [`SIP ${e.code??"?"}`,clean(e.cause),clean(e.reason),`horário ${clean(e.at)}`,clean(e.callId)?`Call-ID ${clean(e.callId)}`:"",clean(e.retryAfter)?`Retry-After ${clean(e.retryAfter)}`:""].filter(Boolean).join(" · ");
+}
