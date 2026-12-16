@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import {isFinalVoipFailure,autoAdvanceVoipFailure,voipFailureDelay,classifyVoipEnd} from "../lib/julia/voip/voip-end";
+const remote={accepted:false,originator:"remote"};
+for(const code of [400,415,488,500,502,503,504])assert.equal(autoAdvanceVoipFailure({...remote,code}),true,String(code));
+for(const code of [401,402,403,407,429,180,200,302,undefined])assert.equal(autoAdvanceVoipFailure({...remote,code}),false,String(code));
+assert.equal(autoAdvanceVoipFailure({...remote,code:503,reason:"rate limit"}),false);
+assert.equal(isFinalVoipFailure({...remote,code:403}),true);
+assert.equal(isFinalVoipFailure({...remote,code:180}),false);
+assert.equal(autoAdvanceVoipFailure({...remote,code:500,accepted:true}),false);
+assert.equal(autoAdvanceVoipFailure({accepted:false,originator:"local",code:500}),false);
+assert.equal(autoAdvanceVoipFailure({accepted:false,originator:"system",cause:"Connection Error"}),false);
+assert.equal(autoAdvanceVoipFailure({accepted:false,code:500}),false);
+assert.equal(classifyVoipEnd({accepted:true,cause:"Connection Error",cancel:null}).pause,true);
+assert.equal(voipFailureDelay(1),3000);assert.equal(voipFailureDelay(3),12000);assert.equal(voipFailureDelay(100),60000);
+console.log("OK V8: falhas finais remotas avancam; chamadas incertas, autorizacao e limites protegidos; backoff progressivo");

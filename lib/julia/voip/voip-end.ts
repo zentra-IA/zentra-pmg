@@ -15,3 +15,17 @@ export function classifyVoipEnd(e:End):{result:string;pause:boolean}{
  if([408,480,487,603].includes(e.code||0)||/no answer|no user responding|cancel(?:l?ed)|declined|rejected/i.test(text)&&e.code!==403)return {result:"NO_ANSWER",pause:false};
  return {result:"VOIP_REVIEW",pause:true};
 }
+
+// Only a remote final negative INVITE response proves the unanswered attempt
+// was rejected. A local failure, missing response or accepted call is not proof.
+// Authorization, billing and rate-limit responses must not be worked around.
+type FinalFailure={accepted:boolean;originator?:string;code?:number;cause?:string;reason?:string};
+export function isFinalVoipFailure(e:FinalFailure):boolean {
+ return !e.accepted && e.originator==="remote" && typeof e.code==="number" && Number.isInteger(e.code) && e.code>=400 && e.code<=699;
+}
+export function autoAdvanceVoipFailure(e:FinalFailure):boolean {
+ return isFinalVoipFailure(e) && ![401,402,403,407,429].includes(e.code!) && !/authenticat|forbidden|payment required|rate limit|too many requests|quota|blocked by policy/i.test((e.cause||"")+" "+(e.reason||""));
+}
+export function voipFailureDelay(consecutive:number):number {
+ return Math.min(60000,3000*Math.pow(2,Math.max(0,Math.min(5,consecutive-1))));
+}
