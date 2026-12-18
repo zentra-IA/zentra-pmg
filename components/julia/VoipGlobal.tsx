@@ -71,7 +71,7 @@ export default function PmgVoipProvider({children}:{children:ReactNode}){
  {error&&<div role="alert" style={{position:"fixed",right:16,bottom:90,zIndex:1500,maxWidth:380,background:"white",padding:16,border:"1px solid #f59e0b",borderRadius:12}}>{error}<button className="ml-3 underline" onClick={()=>setError("")}>Fechar</button></div>}
  {panel&&panel.gate.config&&<aside aria-label="Discador flutuante PMG" className={styles.desk} style={{width:min?"min(390px,calc(100vw - 24px))":inDesk?"min(1040px,calc(100vw - 36px))":"min(540px,calc(100vw - 36px))"}}>
   <header className={styles.deskHeader}><div className="flex-1 min-w-0"><strong>☎ Mesa VoIP</strong><div className="text-xs opacity-80 truncate">{panel.name} · {min?"Modo compacto":"Operação comercial"}</div></div><button aria-label={min?"Expandir mesa":"Minimizar mesa"} title={min?"Expandir":"Minimizar"} onClick={()=>setMin(x=>!x)}>{min?"Expandir":"Reduzir"}</button><button aria-label="Fechar mesa" onClick={()=>{if(window.confirm("Desconectar o ramal? Se houver chamada, confirme o encerramento na Nvoip e revise a tentativa antes de continuar."))close();}}>×</button></header>
-  <div className={styles.deskBody}><VoipProgressive config={panel.gate.config} ramal={panel.gate.ramal} campaignId={panel.id} name={panel.name} minimized={min} wide={inDesk&&!min} targetContactId={panel.targetContactId} segment={panel.segment} contactIds={panel.contactIds}/></div>
+  <div className={styles.deskBody}><VoipProgressive config={panel.gate.config} ramal={panel.gate.ramal} campaignId={panel.id} name={panel.name} minimized={min} wide={inDesk&&!min} progressive={panel.gate.progressive} targetContactId={panel.targetContactId} segment={panel.segment} contactIds={panel.contactIds}/></div>
  </aside>}
  </Ctx.Provider>;
 }

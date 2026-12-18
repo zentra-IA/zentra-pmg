@@ -9,6 +9,7 @@ import {normalizeSegment} from "@/lib/julia/voip/kanban";
 import {importSource,commercialInfo} from "@/lib/julia/voip/sources";
 import {voipOverview} from "@/lib/julia/voip/overview";
 import {retryEligible,repeatEligible,normalQueueDate} from "@/lib/julia/voip/operations";
+import {emptyQueueDiagnostic} from "@/lib/julia/voip/queue-session";
 import {crmBlocked,handoff} from "@/lib/julia/voip/commercial";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -40,11 +41,13 @@ export async function GET(req:NextRequest){return handleApi(req,async()=>{
   const seg=req.nextUrl.searchParams.get("segment");
   const where={campaignId:id,...(seg===null?{}:{segment:normalizeSegment(seg)})};
   const pendingWhere={...where,status:"PENDING",...normalQueueDate(false)};
-  const [total,remaining,processed,rows]=await Promise.all([
+  const [total,remaining,processed,scheduled,reserved,rows]=await Promise.all([
    prisma.pmgVoipContact.count({where}),prisma.pmgVoipContact.count({where:pendingWhere}),prisma.pmgVoipContact.count({where:{...where,status:{in:["DONE","BLOCKED"]}}}),
+   prisma.pmgVoipContact.count({where:{...where,status:"PENDING",nextCallAt:{not:null}}}),
+   prisma.pmgVoipContact.count({where:{...where,status:"RESERVED"}}),
    prisma.pmgVoipContact.findMany({where:pendingWhere,orderBy:{position:"asc"},take:8,select:{id:true,name:true,phone:true}})
   ]);
-  return ok({total,remaining,processed,rows});
+  return ok({total,remaining,processed,scheduled,reserved,rows});
  }
  if(req.nextUrl.searchParams.get("view")==="overview")return ok(await voipOverview(prisma,scope,req.nextUrl.searchParams));
  const pending=await prisma.pmgVoipCall.findFirst({where:{...scope,state:ACTIVE},select:{id:true,campaignId:true,phone:true}});
@@ -168,24 +171,26 @@ export async function POST(req:NextRequest){return handleApi(req,async()=>{
    const selectedIds=b.contactIds;
    if(selectedIds!==undefined&&(!Array.isArray(selectedIds)||!selectedIds.length||selectedIds.some((id:unknown)=>typeof id!=="string"||!id||id.length>100)))fail(400,"Fila selecionada inválida.");
    const candidates=await tx.pmgVoipContact.findMany({where:{campaignId,status:"PENDING",...normalQueueDate(!!target),...(target?{id:target}:selectedIds?{id:{in:selectedIds as string[]}}:{}),...(!target&&segment!==undefined?{segment:normalizeSegment(segment)}:{})},orderBy:{position:"asc"}});
+   const queue=emptyQueueDiagnostic(candidates.length);
    for(const c of candidates){
     const phone=pilotPhone(c.phone);
-    if(!phone||(!gate.progressive&&phone!==gate.testPhone))continue;
+    if(!phone){queue.invalid++;continue;}
+    if(!gate.progressive&&phone!==gate.testPhone){queue.pilotRestricted++;continue;}
     // Retorno programado em qualquer campanha não deve ser consumido pela fila comum.
-    if(!c.nextCallAt&&await tx.pmgVoipContact.count({where:{phone,status:"PENDING",nextCallAt:{not:null},campaign:{...scope,archived:false}}}))continue;
+    if(!c.nextCallAt&&await tx.pmgVoipContact.count({where:{phone,status:"PENDING",nextCallAt:{not:null},campaign:{...scope,archived:false}}})){queue.scheduledElsewhere++;continue;}
     const [voipBlock,iaBlock]=await Promise.all([
      tx.pmgVoipCall.findFirst({where:{company_id:a.companyId,phone,result:"NO_CONTACT"},select:{id:true}}),
      tx.juliaContact.findFirst({where:{phone,status:"DO_NOT_CALL",campaign:{company_id:a.companyId}},select:{id:true}})
     ]);
-    if(voipBlock||iaBlock||await crmBlocked(tx,a.companyId,phone)){await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"BLOCKED",nextCallAt:null}});continue;}
+    if(voipBlock||iaBlock||await crmBlocked(tx,a.companyId,phone)){await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"BLOCKED",nextCallAt:null}});queue.blocked++;continue;}
     const profile=await commercialInfo(tx,a,c);
-    if(!profile.allowed)continue;
+    if(!profile.allowed){queue.sourceUnavailable++;continue;}
     const previous=await tx.pmgVoipCall.findFirst({where:{...scope,contactId:c.id,state:"FINISHED"},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{responsibleName:true,whatsapp:true,notes:true,result:true}});
     const attempt=await tx.pmgVoipCall.create({data:{...scope,requestId,campaignId,contactId:c.id,phone,ramal:gate.ramal}});
     await tx.pmgVoipContact.update({where:{id:c.id},data:{status:"RESERVED",attempts:{increment:1},segment:c.segment||normalizeSegment(profile.info.segment)}});
     return {row:{id:c.id,name:c.name,phone,callId:attempt.id,remainingSeconds:meter.remainingSeconds,cycleEnd:meter.cycleEnd,commercial:{...profile.info,segment:c.segment||profile.info.segment},previous,responsibleName:previous?.responsibleName||profile.info.responsibleName||"",whatsapp:previous?.whatsapp||""}};
    }
-   return {row:null};
+   return {row:null,queue};
   }
   if(action==="confirm-duration"){
    const call=await tx.pmgVoipCall.findFirst({where:{...scope,campaignId,id:str(b.callId,100),state:"FINISHED",durationSeconds:null}});

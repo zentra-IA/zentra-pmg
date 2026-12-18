@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {continueQueue,hasSelectedQueue,queueMode,emptyQueueDiagnostic} from "../lib/julia/voip/queue-session";
+import {classifyVoipEnd,autoAdvanceVoipFailure} from "../lib/julia/voip/voip-end";
+for(const scope of [{targetContactId:"a"},{contactIds:["a","b"]},{segment:"Pizzaria"},{segment:null}]){
+ assert.equal(hasSelectedQueue(scope),true);
+ assert.deepEqual(continueQueue(scope,true),{});
+ assert.equal(continueQueue(scope,false),null);
+}
+assert.equal(hasSelectedQueue({}),false);
+assert.equal(continueQueue({},true),null);
+assert.equal(queueMode({targetContactId:"a"}),"Ligação individual");
+assert.equal(queueMode({contactIds:["a"]}),"Contatos selecionados");
+assert.equal(queueMode({segment:null}),"Segmento selecionado");
+assert.equal(queueMode({}),"Campanha completa");
+console.log("OK V10: continuação explícita limpa o alvo e filtros; piloto continua restrito");
+const d=emptyQueueDiagnostic(4);
+d.invalid++;d.blocked++;d.scheduledElsewhere++;d.sourceUnavailable++;
+assert.equal(d.invalid+d.blocked+d.scheduledElsewhere+d.sourceUnavailable+d.pilotRestricted,d.candidates);
+assert.deepEqual(emptyQueueDiagnostic(0),{candidates:0,invalid:0,pilotRestricted:0,scheduledElsewhere:0,blocked:0,sourceUnavailable:0});
+console.log("OK V10: diagnóstico separa candidatos e impedimentos");
+assert.deepEqual(classifyVoipEnd({accepted:false,cause:"Canceled",code:487,cancel:"operator"}),{result:"VOIP_REVIEW",pause:false});
+assert.equal(classifyVoipEnd({accepted:false,cause:"Connection Error",cancel:"operator"}).pause,true);
+assert.equal(classifyVoipEnd({accepted:true,cause:"Canceled",cancel:"operator"}).result,"wrap");
+for(const code of [401,402,403,407,429])assert.equal(autoAdvanceVoipFailure({accepted:false,originator:"remote",code}),false);
+console.log("OK V10: pular encerra e registra revisão; falha incerta e recusa não são ignoradas");
+// Wiring regression: the prior UI hid all start controls when individualDone was true.
+const ui=readFileSync("components/julia/VoipProgressive.tsx","utf8");
+const route=readFileSync("app/api/crm/julia-voip/route.ts","utf8");
+const provider=readFileSync("components/julia/VoipGlobal.tsx","utf8");
+assert.ok(ui.includes('onClick={()=>void start(true)}>Continuar campanha completa'));
+assert.ok(ui.includes('scope.current=nextScope!;target.current=undefined;singleReturn.current=false;individualDone.current=false'));
+assert.ok(ui.includes('targetContactId:target.current,segment:scope.current.segment,contactIds:scope.current.contactIds'));
+assert.ok(ui.includes('onClick={skipDialing}>Pular contato'));
+assert.ok(!ui.includes('connected&&!running.current&&!active.current&&!individualDone.current'));
+assert.ok(provider.includes('progressive={panel.gate.progressive}'));
+assert.ok(route.includes('return {row:null,queue}'));
+assert.ok(route.includes('return ok({total,remaining,processed,scheduled,reserved,rows})'));
+assert.ok(route.includes('normalQueueDate(!!target)'));
+assert.ok(route.includes('meter.remainingSeconds<=0'));
+console.log("OK V10: conexões UI/API verificadas no código (não é teste de navegador)");
